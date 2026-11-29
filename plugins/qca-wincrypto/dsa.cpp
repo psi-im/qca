@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-#include "native_dsa.h"
+#include "dsa.h"
 
 #include <cstring>
 
@@ -35,7 +35,7 @@ bool validBlob(const QCA::SecureArray &blob, bool privateKey)
 }
 }
 
-NativeDsaKey::~NativeDsaKey()
+DsaKey::~DsaKey()
 {
     if (_key)
         BCryptDestroyKey(_key);
@@ -43,15 +43,15 @@ NativeDsaKey::~NativeDsaKey()
         BCryptCloseAlgorithmProvider(_algorithm, 0);
 }
 
-std::unique_ptr<NativeDsaKey> NativeDsaKey::open()
+std::unique_ptr<DsaKey> DsaKey::open()
 {
-    auto result = std::unique_ptr<NativeDsaKey>(new NativeDsaKey);
+    auto result = std::unique_ptr<DsaKey>(new DsaKey);
     if (!ok(BCryptOpenAlgorithmProvider(&result->_algorithm, BCRYPT_DSA_ALGORITHM, nullptr, 0)))
         return {};
     return result;
 }
 
-std::unique_ptr<NativeDsaKey> NativeDsaKey::generate(const QByteArray &parameters)
+std::unique_ptr<DsaKey> DsaKey::generate(const QByteArray &parameters)
 {
     if (!parameters.isEmpty()) {
         if (parameters.size() != int(sizeof(BCRYPT_DSA_PARAMETER_HEADER)) + 2 * KeyBytes)
@@ -75,7 +75,7 @@ std::unique_ptr<NativeDsaKey> NativeDsaKey::generate(const QByteArray &parameter
     return result;
 }
 
-std::unique_ptr<NativeDsaKey> NativeDsaKey::importBlob(const QCA::SecureArray &blob, bool privateKey)
+std::unique_ptr<DsaKey> DsaKey::importBlob(const QCA::SecureArray &blob, bool privateKey)
 {
     if (!validBlob(blob, privateKey))
         return {};
@@ -88,7 +88,7 @@ std::unique_ptr<NativeDsaKey> NativeDsaKey::importBlob(const QCA::SecureArray &b
     return result;
 }
 
-QCA::SecureArray NativeDsaKey::exportBlob(bool privateKey) const
+QCA::SecureArray DsaKey::exportBlob(bool privateKey) const
 {
     if (!_key || (privateKey && !_private))
         return {};
@@ -101,7 +101,7 @@ QCA::SecureArray NativeDsaKey::exportBlob(bool privateKey) const
     return result;
 }
 
-QByteArray NativeDsaKey::signDigest(const QCA::SecureArray &digest) const
+QByteArray DsaKey::signDigest(const QCA::SecureArray &digest) const
 {
     if (!_key || !_private || digest.size() != ScalarBytes)
         return {};
@@ -114,7 +114,7 @@ QByteArray NativeDsaKey::signDigest(const QCA::SecureArray &digest) const
     return signature;
 }
 
-bool NativeDsaKey::verifyDigest(const QCA::SecureArray &digest, const QByteArray &signature) const
+bool DsaKey::verifyDigest(const QCA::SecureArray &digest, const QByteArray &signature) const
 {
     return _key && digest.size() == ScalarBytes && signature.size() == SignatureBytes
         && ok(BCryptVerifySignature(_key, nullptr, bytes(digest.constData()), ULONG(digest.size()),

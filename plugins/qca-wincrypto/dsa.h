@@ -11,24 +11,24 @@ namespace wincryptoQCAPlugin {
 // In-memory CNG DSA-1024 key. No storage-provider keys or software signing
 // implementation. The native handles and any exported private blobs have
 // independent lifetimes; callers must retain exported blobs in SecureArray.
-class NativeDsaKey
+class DsaKey
 {
 public:
-    ~NativeDsaKey();
-    NativeDsaKey(const NativeDsaKey &) = delete;
-    NativeDsaKey &operator=(const NativeDsaKey &) = delete;
+    ~DsaKey();
+    DsaKey(const DsaKey &) = delete;
+    DsaKey &operator=(const DsaKey &) = delete;
 
     // The optional public parameter blob uses BCRYPT_DSA_PARAMETER_HEADER.
-    static std::unique_ptr<NativeDsaKey> generate(const QByteArray &parameters = {});
-    static std::unique_ptr<NativeDsaKey> importBlob(const QCA::SecureArray &blob, bool privateKey);
+    static std::unique_ptr<DsaKey> generate(const QByteArray &parameters = {});
+    static std::unique_ptr<DsaKey> importBlob(const QCA::SecureArray &blob, bool privateKey);
 
     QCA::SecureArray exportBlob(bool privateKey) const;
     QByteArray signDigest(const QCA::SecureArray &digest) const;
     bool verifyDigest(const QCA::SecureArray &digest, const QByteArray &signature) const;
 
 private:
-    NativeDsaKey() = default;
-    static std::unique_ptr<NativeDsaKey> open();
+    DsaKey() = default;
+    static std::unique_ptr<DsaKey> open();
 
     BCRYPT_ALG_HANDLE _algorithm = nullptr;
     BCRYPT_KEY_HANDLE _key = nullptr;

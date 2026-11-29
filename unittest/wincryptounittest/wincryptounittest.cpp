@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "aesmodes.h"
-#include "native_dsa.h"
+#include "dsa.h"
 #include <QElapsedTimer>
 #include <QMessageAuthenticationCode>
 #include <QTest>
@@ -98,7 +98,7 @@ class WinCryptoTest : public QObject
 private Q_SLOTS:
     void initTestCase();
     void algorithmEnumeration();
-    void nativeDsaKeyOperations();
+    void dsaKeyOperations();
     void gcmStreaming_data();
     void gcmStreaming();
     void gcmEmptyAndInvalidParameters();
@@ -161,9 +161,9 @@ void WinCryptoTest::algorithmEnumeration()
             QVERIFY(QCA::isSupported(QStringList {type}, ProviderName));
 }
 
-void WinCryptoTest::nativeDsaKeyOperations()
+void WinCryptoTest::dsaKeyOperations()
 {
-    using wincryptoQCAPlugin::NativeDsaKey;
+    using wincryptoQCAPlugin::DsaKey;
     // The DSA_1024 group specified by the existing QCA API (JCE).
     const auto p = QByteArray::fromHex(
         "FD7F53811D75122952DF4A9C2EECE4E7F611B7523CEF4400C31E3F80B6512669"
@@ -190,7 +190,7 @@ void WinCryptoTest::nativeDsaKeyOperations()
     QByteArray parameters(reinterpret_cast<const char *>(&header), sizeof(header));
     parameters += p;
     parameters += g;
-    auto key = NativeDsaKey::generate(parameters);
+    auto key = DsaKey::generate(parameters);
     QVERIFY(key);
     const auto pub = key->exportBlob(false);
     const auto priv = key->exportBlob(true);
@@ -201,8 +201,8 @@ void WinCryptoTest::nativeDsaKeyOperations()
     QCOMPARE(QByteArray(reinterpret_cast<const char *>(publicHeader.q), sizeof(publicHeader.q)), q);
     QCOMPARE(QByteArray(pub.constData() + sizeof(publicHeader), 128), p);
     QCOMPARE(QByteArray(pub.constData() + sizeof(publicHeader) + 128, 128), g);
-    auto publicKey = NativeDsaKey::importBlob(pub, false);
-    auto privateKey = NativeDsaKey::importBlob(priv, true);
+    auto publicKey = DsaKey::importBlob(pub, false);
+    auto privateKey = DsaKey::importBlob(priv, true);
     QVERIFY(publicKey);
     QVERIFY(privateKey);
     QVERIFY(publicKey->exportBlob(true).isEmpty());
@@ -216,11 +216,11 @@ void WinCryptoTest::nativeDsaKeyOperations()
     QVERIFY(!publicKey->verifyDigest(QCA::SecureArray(20, 'e'), signature));
     signature[0] = char(signature.at(0) ^ 1);
     QVERIFY(!publicKey->verifyDigest(digest, signature));
-    QVERIFY(!NativeDsaKey::importBlob(pub, true));
+    QVERIFY(!DsaKey::importBlob(pub, true));
     auto truncated = priv;
     truncated.resize(priv.size() - 1);
-    QVERIFY(!NativeDsaKey::importBlob(truncated, true));
-    QVERIFY(!NativeDsaKey::generate(parameters.left(parameters.size() - 1)));
+    QVERIFY(!DsaKey::importBlob(truncated, true));
+    QVERIFY(!DsaKey::generate(parameters.left(parameters.size() - 1)));
 }
 
 void WinCryptoTest::gcmStreaming_data()
