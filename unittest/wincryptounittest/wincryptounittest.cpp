@@ -251,7 +251,7 @@ void WinCryptoTest::dsaPublicApi()
         auto signer = imported;
         signer.startSign(QCA::EMSA1_SHA1, format);
         signer.update(message);
-        const auto signature = signer.endSign();
+        const auto signature = signer.signature();
         QVERIFY(!signature.isEmpty());
         if (format != QCA::DERSequence)
             QCOMPARE(signature.size(), 40);
