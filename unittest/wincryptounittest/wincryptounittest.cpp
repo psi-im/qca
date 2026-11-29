@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QMessageAuthenticationCode>
 #include <QTest>
+#include <QSignalSpy>
 #include <QtCrypto>
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -243,7 +244,7 @@ void WinCryptoTest::dsaPublicApi()
     QVERIFY(dsa.domain().g() == group.g());
     const QCA::DSAPrivateKey imported(group, dsa.y(), dsa.x(), ProviderName);
     QVERIFY(!imported.isNull());
-    const QCA::DSAPublicKey publicKey(group, dsa.y(), ProviderName);
+    QCA::DSAPublicKey publicKey(group, dsa.y(), ProviderName);
     QVERIFY(!publicKey.isNull());
     const QCA::SecureArray message("DSA provider API");
     for (const auto format : {QCA::DefaultFormat, QCA::IEEE_1363, QCA::DERSequence}) {
