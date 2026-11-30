@@ -26,6 +26,9 @@
 #include <QTest>
 #include <QSignalSpy>
 #include <QtCrypto>
+#include <qcaprovider.h>
+
+#include <memory>
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -44,6 +47,7 @@ private Q_SLOTS:
     void testDHDeriveKey();
     void asyncOpenSSLGeneration_data();
     void asyncOpenSSLGeneration();
+    void deferredEd25519Replacement();
     void openSSLSerialization_data();
     void openSSLSerialization();
 
@@ -234,6 +238,39 @@ void KeyGenUnitTest::asyncOpenSSLGeneration()
     }
     QCoreApplication::processEvents();
     QCOMPARE(finished.count(), 1);
+}
+
+void KeyGenUnitTest::deferredEd25519Replacement()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("ed25519", provider))
+        QSKIP("OpenSSL Ed25519 unavailable");
+
+    auto *ossl = QCA::findProvider(provider);
+    QVERIFY(ossl);
+    std::unique_ptr<QCA::Ed25519Context> context(
+        static_cast<QCA::Ed25519Context *>(ossl->createContext(QStringLiteral("ed25519"))));
+    QVERIFY(context);
+    QSignalSpy finished(context.get(), &QCA::PKeyBase::finished);
+
+    // A blocking replacement must invalidate an older deferred operation.
+    context->createPrivate(false);
+    QVERIFY(context->isNull());
+    context->createPrivate(true);
+    QVERIFY(!context->isNull());
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.count(), 0);
+    QVERIFY(context->isPrivate());
+
+    // Two deferred requests must produce only the latest result.
+    context->createPrivate(false);
+    context->createPrivate(false);
+    QVERIFY(context->isNull());
+    QTRY_COMPARE(finished.count(), 1);
+    QCoreApplication::processEvents();
+    QCOMPARE(finished.count(), 1);
+    QVERIFY(!context->isNull());
+    QVERIFY(context->isPrivate());
 }
 
 void KeyGenUnitTest::openSSLSerialization_data()
