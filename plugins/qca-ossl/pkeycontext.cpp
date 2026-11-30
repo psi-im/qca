@@ -176,15 +176,15 @@ EVP_PKEY *MyPKeyContext::get_pkey() const
         return nullptr;
     PKey::Type t = k->type();
     if (t == PKey::RSA)
-        return static_cast<RSAKey *>(k.get())->evp.pkey();
+        return static_cast<RSAKey *>(k.get())->pkey();
     else if (t == PKey::DSA)
-        return static_cast<DSAKey *>(k.get())->evp.pkey();
+        return static_cast<DSAKey *>(k.get())->pkey();
 #ifdef EVP_PKEY_ED25519
     else if (t == PKey::Ed25519)
         return static_cast<Ed25519Key *>(k.get())->pkey();
 #endif
     else if (t == PKey::DH)
-        return static_cast<DHKey *>(k.get())->evp.pkey();
+        return static_cast<DHKey *>(k.get())->pkey();
     return nullptr;
 }
 
@@ -194,24 +194,12 @@ PKeyBase *MyPKeyContext::pkeyToBase(EVP_PKEY *pkey, bool sec) const
     if (!owned)
         return nullptr;
     const int type = EVP_PKEY_type(EVP_PKEY_id(owned.get()));
-    if (type == EVP_PKEY_RSA) {
-        auto key = std::make_unique<RSAKey>(provider());
-        key->evp.reset(owned.release());
-        key->sec = sec;
-        return key.release();
-    }
-    if (type == EVP_PKEY_DSA) {
-        auto key = std::make_unique<DSAKey>(provider());
-        key->evp.reset(owned.release());
-        key->sec = sec;
-        return key.release();
-    }
-    if (type == EVP_PKEY_DH) {
-        auto key = std::make_unique<DHKey>(provider());
-        key->evp.reset(owned.release());
-        key->sec = sec;
-        return key.release();
-    }
+    if (type == EVP_PKEY_RSA)
+        return new RSAKey(provider(), owned.release(), sec);
+    if (type == EVP_PKEY_DSA)
+        return new DSAKey(provider(), owned.release(), sec);
+    if (type == EVP_PKEY_DH)
+        return new DHKey(provider(), owned.release(), sec);
 #ifdef EVP_PKEY_ED25519
     if (type == EVP_PKEY_ED25519)
         return new Ed25519Key(provider(), owned.release(), sec);

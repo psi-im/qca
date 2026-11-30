@@ -20,7 +20,7 @@
  *
  */
 
-#include "evpkey.h"
+#include "digestsignature.h"
 #include "keyutils.h"
 
 #include <openssl/rsa.h>
@@ -93,15 +93,7 @@ static bool rsaRawVerifyRecover(EVP_PKEY *pkey, const SecureArray &signature, Se
 }
 } // namespace
 
-EVPKey::EVPKey(const EVPKey &from)
-    : key_(retainPkey(from.pkey()))
-{
-    // A context copy retains the key, not an active signature operation.
-}
-
-EVPKey::~EVPKey() = default;
-
-void EVPKey::clearOperation()
+void DigestSignature::clear()
 {
     raw.clear();
     raw_type = false;
@@ -110,23 +102,17 @@ void EVPKey::clearOperation()
         mdctx_.reset();
 }
 
-void EVPKey::reset(EVP_PKEY *key)
-{
-    clearOperation();
-    key_.reset(key);
-}
-
-bool EVPKey::ensureDigestContext()
+bool DigestSignature::ensureDigestContext()
 {
     if (!mdctx_)
         mdctx_.reset(EVP_MD_CTX_new());
     return bool(mdctx_);
 }
 
-void EVPKey::startSign(const EVP_MD *type)
+void DigestSignature::startSign(EVP_PKEY *key, const EVP_MD *type)
 {
-    clearOperation();
-    if (!key_) {
+    clear();
+    if (!key) {
         state = SignError;
         return;
     }
@@ -136,16 +122,16 @@ void EVPKey::startSign(const EVP_MD *type)
         startSignError();
 }
 
-void EVPKey::startSignError()
+void DigestSignature::startSignError()
 {
-    clearOperation();
+    clear();
     state = SignError;
 }
 
-void EVPKey::startVerify(const EVP_MD *type)
+void DigestSignature::startVerify(EVP_PKEY *key, const EVP_MD *type)
 {
-    clearOperation();
-    if (!key_) {
+    clear();
+    if (!key) {
         state = VerifyError;
         return;
     }
@@ -155,13 +141,13 @@ void EVPKey::startVerify(const EVP_MD *type)
         startVerifyError();
 }
 
-void EVPKey::startVerifyError()
+void DigestSignature::startVerifyError()
 {
-    clearOperation();
+    clear();
     state = VerifyError;
 }
 
-void EVPKey::update(const MemoryRegion &in)
+void DigestSignature::update(const MemoryRegion &in)
 {
     if (state == SignActive || state == VerifyActive) {
         if (raw_type) {
@@ -175,32 +161,32 @@ void EVPKey::update(const MemoryRegion &in)
     }
 }
 
-SecureArray EVPKey::endSign()
+SecureArray DigestSignature::endSign(EVP_PKEY *key)
 {
     if (state != SignActive)
         return {};
 
     SecureArray output;
     if (raw_type) {
-        if (EVP_PKEY_id(pkey()) == EVP_PKEY_RSA)
-            output = rsaRawSign(pkey(), raw);
+        if (EVP_PKEY_id(key) == EVP_PKEY_RSA)
+            output = rsaRawSign(key, raw);
     } else {
-        const int maximumSize = EVP_PKEY_size(pkey());
+        const int maximumSize = EVP_PKEY_size(key);
         if (maximumSize > 0) {
             output.resize(maximumSize);
             unsigned int outputSize = static_cast<unsigned int>(output.size());
-            if (EVP_SignFinal(mdctx_.get(), reinterpret_cast<unsigned char *>(output.data()), &outputSize, pkey()) == 1
+            if (EVP_SignFinal(mdctx_.get(), reinterpret_cast<unsigned char *>(output.data()), &outputSize, key) == 1
                 && outputSize <= static_cast<unsigned int>(output.size()))
                 output.resize(static_cast<int>(outputSize));
             else
                 output.clear();
         }
     }
-    clearOperation();
+    clear();
     return output;
 }
 
-bool EVPKey::endVerify(const SecureArray &sig)
+bool DigestSignature::endVerify(EVP_PKEY *key, const SecureArray &sig)
 {
     if (state != VerifyActive)
         return false;
@@ -208,14 +194,14 @@ bool EVPKey::endVerify(const SecureArray &sig)
     bool verified = false;
     if (raw_type) {
         SecureArray recovered;
-        verified = EVP_PKEY_id(pkey()) == EVP_PKEY_RSA
-            && rsaRawVerifyRecover(pkey(), sig, &recovered) && recovered == raw;
+        verified = EVP_PKEY_id(key) == EVP_PKEY_RSA
+            && rsaRawVerifyRecover(key, sig, &recovered) && recovered == raw;
     } else {
         verified = EVP_VerifyFinal(mdctx_.get(),
                                    reinterpret_cast<const unsigned char *>(sig.data()),
-                                   static_cast<unsigned int>(sig.size()), pkey()) == 1;
+                                   static_cast<unsigned int>(sig.size()), key) == 1;
     }
-    clearOperation();
+    clear();
     return verified;
 }
 

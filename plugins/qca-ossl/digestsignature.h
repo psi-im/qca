@@ -30,33 +30,23 @@ using namespace QCA;
 
 namespace opensslQCAPlugin {
 
-// note: this class squelches processing errors, since QCA doesn't care about them
-class EVPKey
+// State of a streaming digest signature (or RSA raw signature), not a key owner.
+class DigestSignature
 {
 public:
-    EVPKey() = default;
-    EVPKey(const EVPKey &from);
-    EVPKey &operator=(const EVPKey &from) = delete;
-    ~EVPKey();
-
-    // Takes ownership of one EVP_PKEY reference and discards operation state.
-    void reset(EVP_PKEY *key = nullptr);
-    EVP_PKEY *pkey() const { return key_.get(); }
-    int bits() const { return key_ ? EVP_PKEY_bits(key_.get()) : 0; }
-    void        startSign(const EVP_MD *type);
+    void        clear();
+    void        startSign(EVP_PKEY *key, const EVP_MD *type);
     void        startSignError();
-    void        startVerify(const EVP_MD *type);
+    void        startVerify(EVP_PKEY *key, const EVP_MD *type);
     void        startVerifyError();
     void        update(const MemoryRegion &in);
-    SecureArray endSign();
-    bool        endVerify(const SecureArray &sig);
+    SecureArray endSign(EVP_PKEY *key);
+    bool        endVerify(EVP_PKEY *key, const SecureArray &sig);
 
 private:
     enum State { Idle, SignActive, SignError, VerifyActive, VerifyError };
-    void clearOperation();
     bool ensureDigestContext();
 
-    PkeyPtr     key_;
     MdCtxPtr    mdctx_;
     State       state = Idle;
     bool        raw_type = false;
