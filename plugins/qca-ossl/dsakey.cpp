@@ -286,7 +286,7 @@ DSAKey::DSAKey(const DSAKey &from)
     , evp(from.evp)
 {
     keymaker = nullptr;
-    sec      = from.sec;
+    sec      = from.sec && evp.pkey();
 }
 
 DSAKey::~DSAKey()
@@ -301,7 +301,7 @@ Provider::Context *DSAKey::clone() const
 
 bool DSAKey::isNull() const
 {
-    return !evp.pkey;
+    return !evp.pkey();
 }
 
 PKey::Type DSAKey::type() const
@@ -329,14 +329,13 @@ void DSAKey::convertToPublic()
     if (!publicKey)
         return;
 
-    evp.reset();
-    evp.pkey = publicKey;
+    evp.reset(publicKey);
     sec      = false;
 }
 
 int DSAKey::bits() const
 {
-    return EVP_PKEY_bits(evp.pkey);
+    return evp.bits();
 }
 
 void DSAKey::clearRaw()
@@ -421,12 +420,12 @@ QByteArray DSAKey::endSign()
     if (rawOperation == RawOperation::None) {
         output = evp.endSign();
     } else if (rawOperation == RawOperation::Sign && rawInput.size() == 20) {
-        PkeyCtxPtr context(newPkeyContext(evp.pkey));
+        PkeyCtxPtr context(newPkeyContext(evp.pkey()));
         // SHA-1 describes the input width only. EVP_PKEY_sign signs the
         // supplied representative directly, unlike EVP_DigestSign.
         if (context && EVP_PKEY_sign_init(context.get()) > 0
             && EVP_PKEY_CTX_set_signature_md(context.get(), EVP_sha1()) > 0) {
-            const int maximum = EVP_PKEY_size(evp.pkey);
+            const int maximum = EVP_PKEY_size(evp.pkey());
             if (maximum > 0) {
                 output.resize(maximum);
                 size_t written = size_t(maximum);
@@ -450,7 +449,7 @@ bool DSAKey::endVerify(const QByteArray &sig)
     if (rawOperation == RawOperation::None) {
         valid = evp.endVerify(input);
     } else if (rawOperation == RawOperation::Verify && rawInput.size() == 20 && !input.isEmpty()) {
-        PkeyCtxPtr context(newPkeyContext(evp.pkey));
+        PkeyCtxPtr context(newPkeyContext(evp.pkey()));
         valid = context && EVP_PKEY_verify_init(context.get()) > 0
             && EVP_PKEY_CTX_set_signature_md(context.get(), EVP_sha1()) > 0
             && EVP_PKEY_verify(context.get(), reinterpret_cast<const unsigned char *>(input.constData()),
@@ -484,8 +483,8 @@ void DSAKey::createPrivate(const DLGroup &domain, const BigInteger &y, const Big
     evp.reset();
     sec = false;
 
-    evp.pkey = dsaPrivateKey(domain, y, x);
-    if (evp.pkey)
+    evp.reset(dsaPrivateKey(domain, y, x));
+    if (evp.pkey())
         sec = true;
 }
 
@@ -495,17 +494,17 @@ void DSAKey::createPublic(const DLGroup &domain, const BigInteger &y)
     evp.reset();
     sec = false;
 
-    evp.pkey = dsaPublicKey(domain, y);
+    evp.reset(dsaPublicKey(domain, y));
 }
 
 DLGroup DSAKey::domain() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return DLGroup(pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_FFC_P),
-                   pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_FFC_Q),
-                   pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_FFC_G));
+    return DLGroup(pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_FFC_P),
+                   pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_FFC_Q),
+                   pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_FFC_G));
 #else
-    const DSA    *dsa = EVP_PKEY_get0_DSA(evp.pkey);
+    const DSA    *dsa = EVP_PKEY_get0_DSA(evp.pkey());
     const BIGNUM *p   = nullptr;
     const BIGNUM *q   = nullptr;
     const BIGNUM *g   = nullptr;
@@ -517,9 +516,9 @@ DLGroup DSAKey::domain() const
 BigInteger DSAKey::y() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_PUB_KEY);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_PUB_KEY);
 #else
-    const DSA    *dsa       = EVP_PKEY_get0_DSA(evp.pkey);
+    const DSA    *dsa       = EVP_PKEY_get0_DSA(evp.pkey());
     const BIGNUM *publicKey = nullptr;
     DSA_get0_key(dsa, &publicKey, nullptr);
     return bn2bi(publicKey);
@@ -529,9 +528,9 @@ BigInteger DSAKey::y() const
 BigInteger DSAKey::x() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_PRIV_KEY, true);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_PRIV_KEY, true);
 #else
-    const DSA    *dsa        = EVP_PKEY_get0_DSA(evp.pkey);
+    const DSA    *dsa        = EVP_PKEY_get0_DSA(evp.pkey());
     const BIGNUM *privateKey = nullptr;
     DSA_get0_key(dsa, nullptr, &privateKey);
     return bn2bi(privateKey);
@@ -548,7 +547,7 @@ void DSAKey::km_finished()
     keymaker = nullptr;
 
     if (pkey) {
-        evp.pkey = pkey;
+        evp.reset(pkey);
         sec      = true;
     }
 

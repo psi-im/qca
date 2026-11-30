@@ -22,7 +22,7 @@
 
 #pragma once
 
-#include "qca_tools.h"
+#include "keyutils.h"
 
 #include <openssl/evp.h>
 
@@ -34,26 +34,15 @@ namespace opensslQCAPlugin {
 class EVPKey
 {
 public:
-    enum State
-    {
-        Idle,
-        SignActive,
-        SignError,
-        VerifyActive,
-        VerifyError
-    };
-    EVP_PKEY   *pkey;
-    EVP_MD_CTX *mdctx;
-    State       state;
-    bool        raw_type;
-    SecureArray raw;
-
-    EVPKey();
+    EVPKey() = default;
     EVPKey(const EVPKey &from);
     EVPKey &operator=(const EVPKey &from) = delete;
     ~EVPKey();
 
-    void        reset();
+    // Takes ownership of one EVP_PKEY reference and discards operation state.
+    void reset(EVP_PKEY *key = nullptr);
+    EVP_PKEY *pkey() const { return key_.get(); }
+    int bits() const { return key_ ? EVP_PKEY_bits(key_.get()) : 0; }
     void        startSign(const EVP_MD *type);
     void        startSignError();
     void        startVerify(const EVP_MD *type);
@@ -61,6 +50,17 @@ public:
     void        update(const MemoryRegion &in);
     SecureArray endSign();
     bool        endVerify(const SecureArray &sig);
+
+private:
+    enum State { Idle, SignActive, SignError, VerifyActive, VerifyError };
+    void clearOperation();
+    bool ensureDigestContext();
+
+    PkeyPtr     key_;
+    MdCtxPtr    mdctx_;
+    State       state = Idle;
+    bool        raw_type = false;
+    SecureArray raw;
 };
 
 }

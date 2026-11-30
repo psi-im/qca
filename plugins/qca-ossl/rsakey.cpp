@@ -342,7 +342,7 @@ RSAKey::RSAKey(const RSAKey &from)
     , evp(from.evp)
 {
     keymaker = nullptr;
-    sec      = from.sec;
+    sec      = from.sec && evp.pkey();
 }
 
 RSAKey::~RSAKey()
@@ -357,7 +357,7 @@ Provider::Context *RSAKey::clone() const
 
 bool RSAKey::isNull() const
 {
-    return (evp.pkey ? false : true);
+    return (evp.pkey() ? false : true);
 }
 
 PKey::Type RSAKey::type() const
@@ -384,19 +384,18 @@ void RSAKey::convertToPublic()
     if (!publicKey)
         return;
 
-    evp.reset();
-    evp.pkey = publicKey;
+    evp.reset(publicKey);
     sec      = false;
 }
 
 int RSAKey::bits() const
 {
-    return EVP_PKEY_bits(evp.pkey);
+    return evp.bits();
 }
 
 int RSAKey::maximumEncryptSize(EncryptionAlgorithm alg) const
 {
-    const int keySize = evp.pkey ? EVP_PKEY_size(evp.pkey) : 0;
+    const int keySize = evp.pkey() ? EVP_PKEY_size(evp.pkey()) : 0;
     if (keySize <= 0)
         return 0;
 
@@ -446,7 +445,7 @@ SecureArray RSAKey::encrypt(const SecureArray &in, EncryptionAlgorithm alg)
 
     SecureArray        result;
     const RsaOperation operation = isPrivate() ? RsaOperation::PrivateEncrypt : RsaOperation::PublicEncrypt;
-    if (!rsaOperation(evp.pkey, operation, buf, padding, &result))
+    if (!rsaOperation(evp.pkey(), operation, buf, padding, &result))
         return {};
 
     return result;
@@ -475,7 +474,7 @@ bool RSAKey::decrypt(const SecureArray &in, SecureArray *out, EncryptionAlgorith
     }
 
     const RsaOperation operation = isPrivate() ? RsaOperation::PrivateDecrypt : RsaOperation::PublicDecrypt;
-    return rsaOperation(evp.pkey, operation, in, padding, out);
+    return rsaOperation(evp.pkey(), operation, in, padding, out);
 }
 
 void RSAKey::startSign(SignatureAlgorithm alg, SignatureFormat)
@@ -558,8 +557,8 @@ void RSAKey::createPrivate(const BigInteger &n,
     evp.reset();
     sec = false;
 
-    evp.pkey = rsaPrivateKey(n, e, p, q, d);
-    if (evp.pkey)
+    evp.reset(rsaPrivateKey(n, e, p, q, d));
+    if (evp.pkey())
         sec = true;
 }
 
@@ -568,15 +567,15 @@ void RSAKey::createPublic(const BigInteger &n, const BigInteger &e)
     evp.reset();
     sec = false;
 
-    evp.pkey = rsaPublicKey(n, e);
+    evp.reset(rsaPublicKey(n, e));
 }
 
 BigInteger RSAKey::n() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_RSA_N, false);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_RSA_N, false);
 #else
-    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey);
+    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey());
     const BIGNUM *bnn = nullptr;
     RSA_get0_key(rsa, &bnn, nullptr, nullptr);
     return bn2bi(bnn);
@@ -586,9 +585,9 @@ BigInteger RSAKey::n() const
 BigInteger RSAKey::e() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_RSA_E, false);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_RSA_E, false);
 #else
-    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey);
+    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey());
     const BIGNUM *bne = nullptr;
     RSA_get0_key(rsa, nullptr, &bne, nullptr);
     return bn2bi(bne);
@@ -598,9 +597,9 @@ BigInteger RSAKey::e() const
 BigInteger RSAKey::p() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_RSA_FACTOR1, true);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_RSA_FACTOR1, true);
 #else
-    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey);
+    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey());
     const BIGNUM *bnp = nullptr;
     RSA_get0_factors(rsa, &bnp, nullptr);
     return bn2bi(bnp);
@@ -610,9 +609,9 @@ BigInteger RSAKey::p() const
 BigInteger RSAKey::q() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_RSA_FACTOR2, true);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_RSA_FACTOR2, true);
 #else
-    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey);
+    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey());
     const BIGNUM *bnq = nullptr;
     RSA_get0_factors(rsa, nullptr, &bnq);
     return bn2bi(bnq);
@@ -622,9 +621,9 @@ BigInteger RSAKey::q() const
 BigInteger RSAKey::d() const
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    return pkeyBnParameter(evp.pkey, OSSL_PKEY_PARAM_RSA_D, true);
+    return pkeyBnParameter(evp.pkey(), OSSL_PKEY_PARAM_RSA_D, true);
 #else
-    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey);
+    const RSA    *rsa = EVP_PKEY_get0_RSA(evp.pkey());
     const BIGNUM *bnd = nullptr;
     RSA_get0_key(rsa, nullptr, nullptr, &bnd);
     return bn2bi(bnd);
@@ -641,7 +640,7 @@ void RSAKey::km_finished()
     keymaker = nullptr;
 
     if (pkey) {
-        evp.pkey = pkey;
+        evp.reset(pkey);
         sec      = true;
     }
 

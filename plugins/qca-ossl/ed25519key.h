@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "qcaprovider.h"
+#include "keyutils.h"
 
 #include <openssl/evp.h>
 
@@ -33,14 +33,14 @@ public:
     QByteArray endSign() override;
     bool endVerify(const QByteArray &signature) override;
 
-    EVP_PKEY *pkey() const { return _key; }
+    EVP_PKEY *pkey() const { return _key.get(); }
 
 private:
     enum class Operation { Idle, Signing, Verifying, Error };
-    EVP_PKEY *_key = nullptr;
+    PkeyPtr _key;
     bool _private = false;
     Operation _operation = Operation::Idle;
-    QByteArray _message;
+    QCA::SecureArray _message;
 };
 #endif
 
