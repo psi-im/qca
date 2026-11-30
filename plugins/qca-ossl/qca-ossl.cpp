@@ -2305,6 +2305,9 @@ class opensslProvider : public Provider
 {
 public:
     bool openssl_initted;
+#ifdef OPENSSL_VERSION_MAJOR
+    OSSL_PROVIDER *legacyProvider = nullptr;
+#endif
 
     opensslProvider()
     {
@@ -2312,9 +2315,8 @@ public:
 // OPENSSL_VERSION_MAJOR is only defined in openssl3
 #ifdef OPENSSL_VERSION_MAJOR
         /* Load the legacy providers into the default (NULL) library context */
-        if (OSSL_PROVIDER_try_load(nullptr, "legacy", 1)) {
-            s_legacyProviderAvailable = true;
-        }
+        legacyProvider = OSSL_PROVIDER_try_load(nullptr, "legacy", 1);
+        s_legacyProviderAvailable = legacyProvider != nullptr;
 #else
         s_legacyProviderAvailable = true;
 #endif
@@ -2336,16 +2338,12 @@ public:
 
     ~opensslProvider() override
     {
-        // FIXME: ?  for now we never deinit, in case other libs/code
-        //   are using openssl
-        /*if(!openssl_initted)
-            return;
-        // todo: any other shutdown?
-        EVP_cleanup();
-        //ENGINE_cleanup();
-        CRYPTO_cleanup_all_ex_data();
-        ERR_remove_state(0);
-        ERR_free_strings();*/
+#ifdef OPENSSL_VERSION_MAJOR
+        // Release only the reference acquired by this provider. Do not
+        // shut down the process-wide OpenSSL library.
+        if (legacyProvider)
+            OSSL_PROVIDER_unload(legacyProvider);
+#endif
     }
 
     int qcaVersion() const override
