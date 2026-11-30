@@ -321,6 +321,27 @@ void WinCryptoTest::rawDsa()
         signer.update(digest);
         QVERIFY(signer.signature().isEmpty());
     }
+    // The Qt5 Windows job builds both providers. Native-only jobs still
+    // exercise the independent fixture above without an OpenSSL dependency.
+    const QString openssl = QStringLiteral("qca-ossl");
+    if (QCA::findProvider(openssl)) {
+        QVERIFY(QCA::isSupported("dsa-raw", openssl));
+        auto nativeKey = signer.toDSA();
+        QCA::DSAPublicKey opensslPublic(group, nativeKey.y(), openssl);
+        QCA::DSAPrivateKey opensslPrivate(group, nativeKey.y(), nativeKey.x(), openssl);
+        QVERIFY(!opensslPublic.isNull());
+        QVERIFY(!opensslPrivate.isNull());
+        QCOMPARE(opensslPublic.provider()->name(), openssl);
+        QCOMPARE(opensslPrivate.provider()->name(), openssl);
+        for (const auto format : {QCA::IEEE_1363, QCA::DERSequence}) {
+            const auto nativeSignature = signer.signMessage(digest, raw, format);
+            QVERIFY(!nativeSignature.isEmpty());
+            QVERIFY(opensslPublic.verifyMessage(digest, nativeSignature, raw, format));
+            const auto peerSignature = opensslPrivate.signMessage(digest, raw, format);
+            QVERIFY(!peerSignature.isEmpty());
+            QVERIFY(pub.verifyMessage(digest, peerSignature, raw, format));
+        }
+    }
 }
 
 void WinCryptoTest::gcmStreaming_data()
