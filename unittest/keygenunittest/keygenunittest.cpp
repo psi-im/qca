@@ -25,6 +25,7 @@
 
 #include <QTest>
 #include <QSignalSpy>
+#include <QThread>
 #include <QtCrypto>
 #include <qcaprovider.h>
 
@@ -251,6 +252,9 @@ void KeyGenUnitTest::deferredEd25519Replacement()
     std::unique_ptr<QCA::Ed25519Context> context(
         static_cast<QCA::Ed25519Context *>(ossl->createContext(QStringLiteral("ed25519"))));
     QVERIFY(context);
+    // BasicContext starts without thread affinity. Match KeyGenerator's
+    // setup before requesting asynchronous generation from the provider.
+    context->moveToThread(QThread::currentThread());
     QSignalSpy finished(context.get(), &QCA::PKeyBase::finished);
 
     // A blocking replacement must invalidate an older deferred operation.
