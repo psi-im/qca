@@ -44,6 +44,8 @@ private Q_SLOTS:
     void testDHDeriveKey();
     void asyncOpenSSLGeneration_data();
     void asyncOpenSSLGeneration();
+    void openSSLSerialization_data();
+    void openSSLSerialization();
 
 private:
     QCA::Initializer *m_init;
@@ -232,6 +234,89 @@ void KeyGenUnitTest::asyncOpenSSLGeneration()
     }
     QCoreApplication::processEvents();
     QCOMPARE(finished.count(), 1);
+}
+
+void KeyGenUnitTest::openSSLSerialization_data()
+{
+    QTest::addColumn<QString>("algorithm");
+    for (const char *name : {"rsa", "dsa", "ed25519"})
+        QTest::newRow(name) << QString::fromLatin1(name);
+}
+
+void KeyGenUnitTest::openSSLSerialization()
+{
+    QFETCH(QString, algorithm);
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported(QStringList{algorithm}, provider))
+        QSKIP("OpenSSL algorithm unavailable");
+
+    QCA::KeyGenerator generator;
+    QCA::PrivateKey key;
+    if (algorithm == QLatin1String("rsa"))
+        key = generator.createRSA(1024, 65537, provider);
+    else if (algorithm == QLatin1String("dsa")) {
+        const auto group = generator.createDLGroup(QCA::DSA_1024, provider);
+        QVERIFY(!group.isNull());
+        key = generator.createDSA(group, provider);
+    } else
+        key = generator.createEd25519(provider);
+    QVERIFY(!key.isNull());
+
+    const auto pub = key.toPublicKey();
+    const auto publicDER = pub.toDER();
+    const auto publicPEM = pub.toPEM();
+    QVERIFY(!publicDER.isEmpty());
+    QVERIFY(!publicPEM.isEmpty());
+    QCA::ConvertResult result = QCA::ErrorDecode;
+    QCOMPARE(QCA::PublicKey::fromDER(publicDER, &result, provider).toDER(), publicDER);
+    QCOMPARE(result, QCA::ConvertGood);
+    QCOMPARE(QCA::PublicKey::fromPEM(publicPEM, &result, provider).toDER(), publicDER);
+    QCOMPARE(result, QCA::ConvertGood);
+
+    const QCA::SecureArray password("serialization regression");
+    const QCA::SecureArray wrong("wrong password");
+    const auto privateDER = key.toDER();
+    QVERIFY(!privateDER.isEmpty());
+    for (const auto &pass : {QCA::SecureArray(), password}) {
+        const auto der = key.toDER(pass, QCA::PBES2_TripleDES_SHA1);
+        const auto pem = key.toPEM(pass, QCA::PBES2_TripleDES_SHA1);
+        QVERIFY(!der.isEmpty());
+        QVERIFY(!pem.isEmpty());
+
+        auto decoded = QCA::PrivateKey::fromDER(der, pass, &result, provider);
+        QCOMPARE(result, QCA::ConvertGood);
+        QVERIFY(!decoded.isNull());
+        QVERIFY(decoded.isPrivate());
+        QVERIFY(decoded.toDER() == privateDER);
+
+        decoded = QCA::PrivateKey::fromPEM(pem, pass, &result, provider);
+        QCOMPARE(result, QCA::ConvertGood);
+        QVERIFY(!decoded.isNull());
+        QVERIFY(decoded.isPrivate());
+        QVERIFY(decoded.toDER() == privateDER);
+
+        if (!pass.isEmpty()) {
+            QVERIFY(QCA::PrivateKey::fromDER(der, wrong, &result, provider).isNull());
+            QVERIFY(result != QCA::ConvertGood);
+            QVERIFY(QCA::PrivateKey::fromPEM(pem, wrong, &result, provider).isNull());
+            QVERIFY(result != QCA::ConvertGood);
+        }
+
+        QCA::SecureArray truncated = der;
+        truncated.resize(der.size() / 2);
+        QVERIFY(QCA::PrivateKey::fromDER(truncated, password, &result, provider).isNull());
+        QVERIFY(result != QCA::ConvertGood);
+    }
+    QVERIFY(QCA::PublicKey::fromDER(QByteArray("invalid"), &result, provider).isNull());
+    QVERIFY(result != QCA::ConvertGood);
+    QVERIFY(QCA::PublicKey::fromPEM(QStringLiteral("invalid"), &result, provider).isNull());
+    QVERIFY(result != QCA::ConvertGood);
+
+    // A failed decode must not poison a later valid operation.
+    const auto recovered = QCA::PrivateKey::fromDER(privateDER, password, &result, provider);
+    QCOMPARE(result, QCA::ConvertGood);
+    QVERIFY(!recovered.isNull());
+    QVERIFY(recovered.toDER() == privateDER);
 }
 
 QTEST_MAIN(KeyGenUnitTest)
