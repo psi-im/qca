@@ -6,8 +6,9 @@ API. Its objects become part of the consuming provider, including static builds.
 
 The upstream source subset is from the Argon2 reference implementation,
 [release 20190702](https://github.com/P-H-C/phc-winner-argon2/tree/62358ba2123abd17fccf2a108a301d4b52c01a7c).
-See upstream/LICENSE for its dual CC0/Apache-2.0 license. The only upstream
-source change is suppressing MSVC DLL export annotations for this private build.
+QCA uses the upstream sources under the CC0-1.0 option of the dual
+CC0-1.0 / Apache-2.0 license. The original license text and copyright
+notices are retained in upstream/. The only upstream source change is suppressing MSVC DLL export annotations for this private build.
 CMake prefixes the C symbols and uses hidden visibility where supported.
 
 The portable reference path deliberately runs with one worker, retaining the

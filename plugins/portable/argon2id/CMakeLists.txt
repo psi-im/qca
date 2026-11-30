@@ -32,7 +32,15 @@ set(argon2_symbols
   initial_hash initialize fill_segment decode_string encode_string b64len numlen
   blake2b_init_param blake2b_init blake2b_init_key blake2b_update
   blake2b_final blake2b blake2b_long)
+# Visual Studio cannot reliably express per-language target definitions in
+# a mixed C/C++ target. Attach the renaming definitions to the C sources.
+set(argon2_c_sources
+  upstream/src/argon2.c
+  upstream/src/core.c
+  upstream/src/encoding.c
+  upstream/src/ref.c
+  upstream/src/blake2/blake2b.c)
 foreach(symbol IN LISTS argon2_symbols)
-  target_compile_definitions(qca-portable-argon2id PRIVATE
-    "$<$<COMPILE_LANGUAGE:C>:${symbol}=qca_internal_${symbol}>")
+  set_property(SOURCE ${argon2_c_sources} APPEND PROPERTY
+    COMPILE_DEFINITIONS "${symbol}=qca_internal_${symbol}")
 endforeach()
