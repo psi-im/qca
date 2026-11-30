@@ -264,6 +264,13 @@ void WinCryptoTest::dsaPublicApi()
     QVERIFY(signer.signMessage(message, QCA::EMSA3_SHA256).isEmpty());
     const QCA::DSAPrivateKey invalid(group, dsa.y(), QCA::BigInteger(0), ProviderName);
     QVERIFY(invalid.isNull());
+    const QCA::DSAPrivateKey outOfRange(group, dsa.y(), group.q(), ProviderName);
+    QVERIFY(outOfRange.isNull());
+    const QCA::DSAPublicKey invalidPublic(group, QCA::BigInteger(1), ProviderName);
+    QVERIFY(invalidPublic.isNull());
+    const QCA::DSAPublicKey nullDomain(QCA::DLGroup(), dsa.y(), ProviderName);
+    QVERIFY(nullDomain.isNull());
+    QVERIFY(generator.createDSA(QCA::DLGroup(), ProviderName).isNull());
     QSignalSpy done(&generator, &QCA::KeyGenerator::finished);
     generator.setBlockingEnabled(false);
     generator.createDSA(group, ProviderName);
