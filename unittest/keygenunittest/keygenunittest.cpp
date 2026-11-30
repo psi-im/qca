@@ -189,7 +189,7 @@ void KeyGenUnitTest::asyncOpenSSLGeneration()
 {
     QFETCH(QString, algorithm);
     const QString provider = QStringLiteral("qca-ossl");
-    if (!QCA::isSupported(algorithm, provider))
+    if (!QCA::isSupported(QStringList{algorithm}, provider))
         QSKIP("OpenSSL algorithm unavailable");
 
     QCA::KeyGenerator generator;
