@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <memory>
 
 using namespace QCA;
 
@@ -57,33 +58,34 @@ public:
         auto value = good && cls ? env->GetMethodID(cls, name, signature) : nullptr;
         return check() ? value : nullptr;
     }
-    template<typename... Args>
-    jobject create(jclass cls, const char *signature, Args... args)
+    jmethodID staticMethod(jclass cls, const char *name, const char *signature)
     {
-        auto id = method(cls, "<init>", signature);
-        auto value = id ? env->NewObject(cls, id, args...) : nullptr;
+        auto value = good && cls ? env->GetStaticMethodID(cls, name, signature) : nullptr;
         return check() ? value : nullptr;
     }
     template<typename... Args>
-    jobject call(jobject object, jclass cls, const char *name, const char *signature, Args... args)
+    jobject create(jclass cls, jmethodID id, Args... args)
     {
-        auto id = method(cls, name, signature);
-        auto value = id && object ? env->CallObjectMethod(object, id, args...) : nullptr;
+        auto value = good && cls && id ? env->NewObject(cls, id, args...) : nullptr;
         return check() ? value : nullptr;
     }
     template<typename... Args>
-    bool invoke(jobject object, jclass cls, const char *name, const char *signature, Args... args)
+    jobject call(jobject object, jmethodID id, Args... args)
     {
-        auto id = method(cls, name, signature);
-        if (!id || !object)
+        auto value = good && id && object ? env->CallObjectMethod(object, id, args...) : nullptr;
+        return check() ? value : nullptr;
+    }
+    template<typename... Args>
+    bool invoke(jobject object, jmethodID id, Args... args)
+    {
+        if (!good || !id || !object)
             return false;
         env->CallVoidMethod(object, id, args...);
         return check();
     }
-    jobject instance(jclass cls, const char *algorithm, const char *signature)
+    jobject instance(jclass cls, jmethodID id, const char *algorithm)
     {
-        auto id = good && cls ? env->GetStaticMethodID(cls, "getInstance", signature) : nullptr;
-        if (!check() || !id)
+        if (!good || !cls || !id)
             return nullptr;
         auto name = env->NewStringUTF(algorithm);
         if (!check() || !name)
@@ -106,6 +108,87 @@ public:
     bool good = true;
 private:
     bool frame = false;
+};
+
+// Keep class references alive for the lifetime of the provider's API table.
+// Method IDs are VM-wide; JNIEnv is always obtained on the calling thread.
+class JavaClass
+{
+public:
+    JavaClass() = default;
+    JavaClass(const JavaClass &) = delete;
+    JavaClass &operator=(const JavaClass &) = delete;
+    ~JavaClass()
+    {
+        if (value) {
+            Jni j;
+            if (j.env)
+                j.env->DeleteGlobalRef(value);
+        }
+    }
+    void resolve(Jni &j, const char *name)
+    {
+        value = static_cast<jclass>(j.retain(j.find(name)));
+    }
+    operator jclass() const { return value; }
+private:
+    jclass value = nullptr;
+};
+
+struct DigestApi {
+    JavaClass cls;
+    jmethodID instance = nullptr, clone = nullptr, update = nullptr, digest = nullptr, reset = nullptr;
+    DigestApi()
+    {
+        Jni j;
+        cls.resolve(j, "java/security/MessageDigest");
+        instance = j.staticMethod(cls, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;");
+        clone = j.method(cls, "clone", "()Ljava/lang/Object;");
+        update = j.method(cls, "update", "([BII)V");
+        digest = j.method(cls, "digest", "()[B");
+        reset = j.method(cls, "reset", "()V");
+    }
+    bool valid() const { return cls && instance && clone && update && digest && reset; }
+};
+
+struct RandomApi {
+    JavaClass cls;
+    jmethodID constructor = nullptr, nextBytes = nullptr;
+    RandomApi()
+    {
+        Jni j;
+        cls.resolve(j, "java/security/SecureRandom");
+        constructor = j.method(cls, "<init>", "()V");
+        nextBytes = j.method(cls, "nextBytes", "([B)V");
+    }
+    bool valid() const { return cls && constructor && nextBytes; }
+};
+
+struct GcmApi {
+    JavaClass cipher, key, params;
+    jmethodID instance = nullptr, init = nullptr, doFinal = nullptr;
+    jmethodID keyConstructor = nullptr, paramsConstructor = nullptr;
+    GcmApi()
+    {
+        Jni j;
+        cipher.resolve(j, "javax/crypto/Cipher");
+        key.resolve(j, "javax/crypto/spec/SecretKeySpec");
+        params.resolve(j, "javax/crypto/spec/GCMParameterSpec");
+        instance = j.staticMethod(cipher, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Cipher;");
+        init = j.method(cipher, "init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V");
+        doFinal = j.method(cipher, "doFinal", "([B)[B");
+        keyConstructor = j.method(key, "<init>", "([BLjava/lang/String;)V");
+        paramsConstructor = j.method(params, "<init>", "(I[B)V");
+    }
+    bool valid() const { return cipher && key && params && instance && init && doFinal && keyConstructor && paramsConstructor; }
+};
+
+// Resolve each family independently so an unavailable optional cipher cannot
+// prevent the digest or random providers from being advertised.
+struct JcaApi {
+    DigestApi digest;
+    RandomApi random;
+    GcmApi gcm;
 };
 
 // Erase the byte arrays owned by this bridge, including failed operations.
@@ -173,47 +256,89 @@ public:
 class Digest
 {
 public:
-    Digest() = default;
-    Digest(const Digest &other)
+    explicit Digest(const DigestApi &api) : api(api) {}
+    Digest(const Digest &other) : api(other.api)
     {
-        Jni j;
-        auto cls = j.find("java/security/MessageDigest");
-        state = j.retain(j.call(other.state, cls, "clone", "()Ljava/lang/Object;"));
+        if (other.state) {
+            Jni j;
+            state = j.retain(j.call(other.state, api.clone));
+            algorithm = state ? other.algorithm : nullptr;
+        }
     }
     Digest &operator=(const Digest &) = delete;
     ~Digest() { clear(); }
     void clear()
     {
-        if (state) {
+        if (state || scratch) {
             Jni j;
             release(j);
         }
     }
-    bool setup(const char *algorithm)
+    bool setup(const char *name)
     {
-        clear();
+        if (!api.valid())
+            return false;
         Jni j;
-        auto cls = j.find("java/security/MessageDigest");
-        state = j.retain(j.instance(cls, algorithm, "(Ljava/lang/String;)Ljava/security/MessageDigest;"));
+        if (state && algorithm && std::strcmp(algorithm, name) == 0) {
+            if (j.invoke(state, api.reset))
+                return true;
+            release(j);
+            return false;
+        }
+        release(j);
+        state = j.retain(j.instance(api.cls, api.instance, name));
+        algorithm = state ? name : nullptr;
         return state != nullptr;
     }
     bool update(const MemoryRegion &input)
     {
         if (!state)
             return false;
+        if (input.isEmpty())
+            return true;
         Jni j;
-        auto cls = j.find("java/security/MessageDigest");
+        const int required = std::min(65536, input.size());
+        if (required > capacity) {
+            const int nextCapacity = std::min(65536, std::max(required, 2 * qMax(64, capacity)));
+            if (scratch && j.env)
+                j.env->DeleteGlobalRef(scratch);
+            scratch = nullptr;
+            capacity = 0;
+            auto bytes = j.good ? j.env->NewByteArray(nextCapacity) : nullptr;
+            if (j.check())
+                scratch = static_cast<jbyteArray>(j.retain(bytes));
+            if (scratch)
+                capacity = nextCapacity;
+        }
+        if (!scratch || !j.good) {
+            release(j);
+            return false;
+        }
+        int used = 0;
         for (int offset = 0; offset < input.size();) {
-            const int size = std::min(65536, input.size() - offset);
-            JavaBytes bytes(j, size);
-            if (!bytes.write(input.constData() + offset, size)
-                || !j.invoke(state, cls, "update", "([B)V", bytes.value)) {
-                release(j);
-                return false;
-            }
+            const int size = std::min(capacity, input.size() - offset);
+            // Mark the range before copying so even a failed JNI operation
+            // cannot leave sensitive input in the reusable Java array.
+            used = std::max(used, size);
+            j.env->SetByteArrayRegion(scratch, 0, size,
+                                      reinterpret_cast<const jbyte *>(input.constData() + offset));
+            if (!j.check() || !j.invoke(state, api.update, scratch, jint(0), jint(size)))
+                break;
             offset += size;
         }
-        if (!j.good || !cls) {
+        const bool ok = j.good;
+        const jbyte zeros[4096] = {};
+        for (int offset = 0; offset < used;) {
+            const int count = std::min(used - offset, int(sizeof(zeros)));
+            j.env->SetByteArrayRegion(scratch, offset, count, zeros);
+            if (j.env->ExceptionCheck()) {
+                j.env->ExceptionClear();
+                j.good = false;
+                break;
+            }
+            offset += count;
+        }
+        if (!ok || !j.good) {
             release(j);
             return false;
         }
@@ -224,23 +349,36 @@ public:
         if (!state)
             return {};
         Jni j;
-        auto cls = j.find("java/security/MessageDigest");
-        JavaBytes bytes(j, static_cast<jbyteArray>(j.call(state, cls, "digest", "()[B")));
+        JavaBytes bytes(j, static_cast<jbyteArray>(j.call(state, api.digest)));
         SecureArray out;
         const int size = bytes.size();
-        if (size <= 0 || !bytes.read(out, size))
+        if (size <= 0 || !bytes.read(out, size)) {
             out.clear();
-        release(j);
+            release(j);
+        }
+        // JCA digest() resets the digest. Keep the object and cleared scratch
+        // for the next hash instead of resolving and constructing it again.
         return out;
     }
 private:
     void release(Jni &j)
     {
-        if (state && j.env)
-            j.env->DeleteGlobalRef(state);
+        if (j.env) {
+            if (state)
+                j.env->DeleteGlobalRef(state);
+            if (scratch)
+                j.env->DeleteGlobalRef(scratch);
+        }
         state = nullptr;
+        scratch = nullptr;
+        capacity = 0;
+        algorithm = nullptr;
     }
+    const DigestApi &api;
     jobject state = nullptr;
+    jbyteArray scratch = nullptr;
+    int capacity = 0;
+    const char *algorithm = nullptr;
 };
 
 struct HashSpec {
@@ -266,14 +404,16 @@ QString macName(const HashSpec &spec)
 class AndroidHash : public HashContext
 {
 public:
-    AndroidHash(Provider *p, const QString &type, HashSpec spec) : HashContext(p, type), spec(spec) { clear(); }
+    AndroidHash(Provider *p, const QString &type, HashSpec spec, const DigestApi &api)
+        : HashContext(p, type), spec(spec), digest(api) { clear(); }
     Context *clone() const override { return new AndroidHash(*this); }
     void clear() override { digest.setup(spec.java); }
     void update(const MemoryRegion &input) override { digest.update(input); }
     MemoryRegion final() override
     {
         auto result = digest.final();
-        clear();
+        if (result.isEmpty())
+            clear();
         return result;
     }
 private:
@@ -286,7 +426,8 @@ private:
 class AndroidMac : public MACContext
 {
 public:
-    AndroidMac(Provider *p, const QString &type, HashSpec spec) : MACContext(p, type), spec(spec) {}
+    AndroidMac(Provider *p, const QString &type, HashSpec spec, const DigestApi &api)
+        : MACContext(p, type), spec(spec), api(api), inner(api), outer(api) {}
     Context *clone() const override { return new AndroidMac(*this); }
     KeyLength keyLength() const override { return anyKeyLength(); }
     void setup(const SymmetricKey &key) override
@@ -295,7 +436,7 @@ public:
         outer.clear();
         SecureArray normalized(key);
         if (key.size() > spec.block) {
-            Digest digest;
+            Digest digest(api);
             if (!digest.setup(spec.java) || !digest.update(key))
                 return;
             normalized = digest.final();
@@ -319,32 +460,42 @@ public:
         auto value = inner.final();
         if (value.size() == spec.size && outer.update(value))
             *out = outer.final();
+        inner.clear();
         outer.clear();
     }
 private:
     HashSpec spec;
+    const DigestApi &api;
     Digest inner, outer;
 };
 
 class AndroidRandom : public RandomContext
 {
 public:
-    explicit AndroidRandom(Provider *p) : RandomContext(p) {}
+    AndroidRandom(Provider *p, const RandomApi &api) : RandomContext(p), api(api) { initialize(); }
+    AndroidRandom(const AndroidRandom &other) : RandomContext(other), api(other.api) { initialize(); }
+    ~AndroidRandom() override
+    {
+        if (random) {
+            Jni j;
+            if (j.env)
+                j.env->DeleteGlobalRef(random);
+        }
+    }
     Context *clone() const override { return new AndroidRandom(*this); }
     SecureArray nextBytes(int size) override
     {
-        if (size <= 0)
+        if (size <= 0 || !random)
             return {};
         Jni j;
-        auto cls = j.find("java/security/SecureRandom");
-        auto random = j.create(cls, "()V");
         SecureArray result(size);
-        if (!random)
+        const int chunk = std::min(size, 65536);
+        JavaBytes bytes(j, chunk);
+        if (!bytes.value)
             return {};
         for (int offset = 0; offset < size;) {
-            const int count = std::min(size - offset, 65536);
-            JavaBytes bytes(j, count);
-            if (!bytes.value || !j.invoke(random, cls, "nextBytes", "([B)V", bytes.value))
+            const int count = std::min(size - offset, chunk);
+            if (!j.invoke(random, api.nextBytes, bytes.value))
                 return {};
             j.env->GetByteArrayRegion(bytes.value, 0, count, reinterpret_cast<jbyte *>(result.data() + offset));
             if (!j.check())
@@ -353,33 +504,42 @@ public:
         }
         return result;
     }
+private:
+    void initialize()
+    {
+        if (api.valid()) {
+            Jni j;
+            random = j.retain(j.create(api.cls, api.constructor));
+        }
+    }
+    const RandomApi &api;
+    jobject random = nullptr;
 };
 
-bool gcm(bool encode, const SymmetricKey &key, const InitializationVector &iv,
+bool gcm(const GcmApi &api, bool encode, const SymmetricKey &key, const InitializationVector &iv,
          AuthTag &tag, const char *data, int size, SecureArray &out)
 {
     out.clear();
+    if (!api.valid())
+        return false;
     Jni j;
-    auto cipherClass = j.find("javax/crypto/Cipher");
-    auto keyClass = j.find("javax/crypto/spec/SecretKeySpec");
-    auto paramsClass = j.find("javax/crypto/spec/GCMParameterSpec");
-    auto cipher = j.instance(cipherClass, "AES/GCM/NoPadding", "(Ljava/lang/String;)Ljavax/crypto/Cipher;");
+    auto cipher = j.instance(api.cipher, api.instance, "AES/GCM/NoPadding");
     JavaBytes keyBytes(j, key.size()), ivBytes(j, iv.size());
     if (!cipher || !keyBytes.write(key.constData(), key.size()) || !ivBytes.write(iv.constData(), iv.size()))
         return false;
     auto aes = j.env->NewStringUTF("AES");
     if (!j.check() || !aes)
         return false;
-    auto keyObject = j.create(keyClass, "([BLjava/lang/String;)V", keyBytes.value, aes);
-    auto params = j.create(paramsClass, "(I[B)V", jint(tag.size() * 8), ivBytes.value);
+    auto keyObject = j.create(api.key, api.keyConstructor, keyBytes.value, aes);
+    auto params = j.create(api.params, api.paramsConstructor, jint(tag.size() * 8), ivBytes.value);
     if (!keyObject || !params
-        || !j.invoke(cipher, cipherClass, "init", "(ILjava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V",
+        || !j.invoke(cipher, api.init,
                      jint(encode ? 1 : 2), keyObject, params))
         return false;
     JavaBytes input(j, size + (encode ? 0 : tag.size()));
     if (!input.write(data, size) || (!encode && !input.write(tag.constData(), tag.size(), size)))
         return false;
-    JavaBytes result(j, static_cast<jbyteArray>(j.call(cipher, cipherClass, "doFinal", "([B)[B", input.value)));
+    JavaBytes result(j, static_cast<jbyteArray>(j.call(cipher, api.doFinal, input.value)));
     if (result.size() != size + (encode ? tag.size() : 0))
         return false;
     if (!result.read(out, size))
@@ -398,7 +558,8 @@ bool gcm(bool encode, const SymmetricKey &key, const InitializationVector &iv,
 class AndroidGcm : public CipherContext
 {
 public:
-    AndroidGcm(Provider *p, const QString &type, int keyBytes) : CipherContext(p, type), keyBytes(keyBytes) {}
+    AndroidGcm(Provider *p, const QString &type, int keyBytes, const GcmApi &api)
+        : CipherContext(p, type), api(api), keyBytes(keyBytes) {}
     Context *clone() const override { return new AndroidGcm(*this); }
     KeyLength keyLength() const override { return KeyLength(keyBytes, keyBytes, 1); }
     int blockSize() const override { return 1; }
@@ -436,7 +597,7 @@ public:
     bool final(SecureArray *out) override
     {
         out->clear();
-        const bool ok = active && gcm(encode, key, iv, authTag, buffer.constData(), used, *out);
+        const bool ok = active && gcm(api, encode, key, iv, authTag, buffer.constData(), used, *out);
         discard();
         if (!ok)
             out->clear();
@@ -454,6 +615,7 @@ private:
     // Cipher is not cloneable in JCA. Bound the copy-on-write replay buffer
     // and never release GCM plaintext before authentication succeeds.
     static constexpr int maxMessage = 16 * 1024 * 1024;
+    const GcmApi &api;
     int keyBytes;
     int used = 0;
     bool encode = false, active = false;
@@ -484,11 +646,12 @@ public:
 private:
     void probe()
     {
-        AndroidRandom random(this);
+        api = std::make_unique<JcaApi>();
+        AndroidRandom random(this, api->random);
         if (random.nextBytes(1).size() == 1)
             available << QStringLiteral("random");
         for (const auto &spec : hashes) {
-            Digest digest;
+            Digest digest(api->digest);
             if (!digest.setup(spec.java))
                 continue;
             Digest copy(digest);
@@ -500,8 +663,8 @@ private:
             InitializationVector iv{SecureArray(12)};
             AuthTag tag(16);
             SecureArray encrypted, decrypted;
-            if (gcm(true, key, iv, tag, "", 0, encrypted)
-                && gcm(false, key, iv, tag, "", 0, decrypted))
+            if (gcm(api->gcm, true, key, iv, tag, "", 0, encrypted)
+                && gcm(api->gcm, false, key, iv, tag, "", 0, decrypted))
                 available << gcmName(size);
         }
     }
@@ -511,19 +674,20 @@ public:
         if (!features().contains(type))
             return nullptr;
         if (type == QLatin1String("random"))
-            return new AndroidRandom(this);
+            return new AndroidRandom(this, api->random);
         for (const auto &spec : hashes) {
             if (type == QLatin1String(spec.qca))
-                return new AndroidHash(this, type, spec);
+                return new AndroidHash(this, type, spec, api->digest);
             if (type == macName(spec))
-                return new AndroidMac(this, type, spec);
+                return new AndroidMac(this, type, spec, api->digest);
         }
         for (int size : {16, 24, 32})
             if (type == gcmName(size))
-                return new AndroidGcm(this, type, size);
+                return new AndroidGcm(this, type, size, api->gcm);
         return nullptr;
     }
 private:
+    std::unique_ptr<JcaApi> api;
     mutable std::once_flag probed;
     QStringList available;
 };

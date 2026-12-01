@@ -2,6 +2,7 @@
 #include <QtCrypto>
 #include <QGuiApplication>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QTimer>
 #include <QtPlugin>
 #include <thread>
@@ -46,6 +47,28 @@ bool run()
                "SHA-256 known answer")
         || !check(SecureArray(copy.final()) == expected.final(), "independent digest clone"))
         return false;
+    // Exercise a reused array with a short tail, repeated short updates,
+    // digest reset and cloning after the scratch array has grown.
+    const QByteArray input(131101, 'x');
+    Hash whole(QStringLiteral("sha256"), provider);
+    whole.update(input);
+    const auto reference = whole.final();
+    Hash split(QStringLiteral("sha256"), provider);
+    QElapsedTimer timer;
+    timer.start();
+    for (int offset = 0; offset < input.size(); offset += 37)
+        split.update(input.mid(offset, 37));
+    const auto elapsed = timer.nsecsElapsed();
+    if (!check(!reference.isEmpty() && split.final() == reference, "reused digest scratch and partial blocks"))
+        return false;
+    whole.update(input.left(65537));
+    Hash fork(whole);
+    whole.update(input.mid(65537));
+    fork.update(input.mid(65537));
+    if (!check(whole.final() == reference && fork.final() == reference, "large digest clone and reset"))
+        return false;
+    qInfo() << "QCA_ANDROID_NATIVE_HASH_37B_NS:" << elapsed << "bytes:" << input.size();
+
     MessageAuthenticationCode mac(QStringLiteral("hmac(sha256)"), SymmetricKey(SecureArray(20, 0x0b)), provider);
     mac.update("Hi ");
     MessageAuthenticationCode macCopy(mac);
@@ -59,7 +82,9 @@ bool run()
     std::thread worker([&] {
         Hash workerHash(QStringLiteral("sha256"), provider);
         workerHash.update("abc");
-        threadOk = hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == workerHash.final();
+        Random workerRandom(provider);
+        threadOk = hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == workerHash.final()
+            && workerRandom.nextBytes(17).size() == 17;
     });
     worker.join();
     if (!check(threadOk, "JNI from native thread"))

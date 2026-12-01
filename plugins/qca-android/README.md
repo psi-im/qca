@@ -20,6 +20,11 @@ returns plaintext before authentication. This initial implementation is
 not intended for arbitrarily large streaming messages. Callers must
 never reuse a GCM nonce with the same key, including across cloned contexts.
 
+JNI class references and method IDs are resolved once per provider instance.
+Digest contexts reuse their cleared Java scratch array across updates and
+reset the digest after finalization; random contexts keep a SecureRandom
+instance. JNIEnv remains thread-local.
+
 Native input/output buffers use QCA SecureArray where sensitive; JNI byte
 arrays owned by the bridge are overwritten before releasing references.
 The VM and JCA implementation may retain internal copies or move objects;
