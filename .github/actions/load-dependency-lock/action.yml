@@ -1,20 +1,24 @@
 name: Read QCA dependency lock
-description: Read and validate the pinned Qt6 SDK version from the checked-out source
+description: Read and validate the pinned Qt6 SDK and Android OpenSSL versions from the checked-out source
 
 outputs:
   qt_version:
     description: Exact Qt6 SDK version selected by dependencies.lock.json
     value: ${{ steps.lock.outputs.qt_version }}
 
+  android_openssl_commit:
+    description: Exact KDAB android_openssl Git commit selected by dependencies.lock.json
+    value: ${{ steps.lock.outputs.android_openssl_commit }}
+
 runs:
   using: composite
   steps:
     - id: lock
-      name: Validate and export Qt6 SDK version
+      name: Validate and export dependency lock
       shell: bash
       run: |
         set -euo pipefail
-        qt_version="$(python - <<'PY'
+        python - <<'PY'
         import json
         import re
         from pathlib import Path
@@ -24,7 +28,12 @@ runs:
         version = qt.get("version") if isinstance(qt, dict) else None
         if not isinstance(version, str) or not re.fullmatch(r"6\.[0-9]+\.[0-9]+", version):
             raise SystemExit("dependencies.lock.json: qt.version must be a Qt6 patch version (6.x.y)")
-        print(version)
+        import os
+        openssl = lock.get("android_openssl", {})
+        commit = openssl.get("commit") if isinstance(openssl, dict) else None
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise SystemExit("dependencies.lock.json: android_openssl.commit must be a full lowercase Git SHA")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"qt_version={version}", file=output)
+            print(f"android_openssl_commit={commit}", file=output)
         PY
-        )"
-        echo "qt_version=$qt_version" >> "$GITHUB_OUTPUT"

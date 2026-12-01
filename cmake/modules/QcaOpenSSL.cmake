@@ -8,9 +8,24 @@ include(CMakeParseArguments)
 if(ANDROID)
   set(QCA_ANDROID_OPENSSL_ROOT "" CACHE PATH
       "Path to a KDAB android_openssl checkout")
-  set(QCA_ANDROID_OPENSSL_URL
-      "https://github.com/KDAB/android_openssl/archive/b71f1470962019bd89534a2919f5925f93bc5779.zip"
-      CACHE STRING "URL used to fetch the pinned Android OpenSSL bundle when no local checkout is found")
+  # Keep compatibility with the CMake 3.16 baseline (string(JSON) needs 3.19).
+  set(_qca_dependency_lock "${CMAKE_CURRENT_LIST_DIR}/../../dependencies.lock.json")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_qca_dependency_lock}")
+  file(READ "${_qca_dependency_lock}" _qca_lock_contents)
+  string(REGEX MATCH "\"android_openssl\"[ \t\r\n]*:[ \t\r\n]*\\{[^}]*\\}"
+         _qca_openssl_lock_entry "${_qca_lock_contents}")
+  string(REGEX MATCH "\"commit\"[ \t\r\n]*:[ \t\r\n]*\"([0-9a-f]+)\""
+         _qca_openssl_lock_match "${_qca_openssl_lock_entry}")
+  set(_qca_openssl_commit "${CMAKE_MATCH_1}")
+  string(LENGTH "${_qca_openssl_commit}" _qca_openssl_commit_length)
+  if(NOT _qca_openssl_commit_length EQUAL 40)
+    message(FATAL_ERROR "dependencies.lock.json: android_openssl.commit must be a full lowercase Git SHA")
+  endif()
+  set(QCA_ANDROID_OPENSSL_URL "" CACHE STRING
+      "Override URL for android_openssl; empty uses dependencies.lock.json")
+  if(NOT QCA_ANDROID_OPENSSL_URL)
+    set(QCA_ANDROID_OPENSSL_URL "https://github.com/KDAB/android_openssl/archive/${_qca_openssl_commit}.zip")
+  endif()
   option(QCA_ANDROID_OPENSSL_FETCH
          "Fetch android_openssl when building for Android and no local checkout is found"
          ON)

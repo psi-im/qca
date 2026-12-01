@@ -23,7 +23,9 @@ jobs:
         uses: ./.github/actions/load-dependency-lock
       - name: Verify locked Qt version
         shell: bash
-        run: test -n "${{ steps.qt.outputs.qt_version }}"
+        run: |
+          test -n "${{ steps.qt.outputs.qt_version }}"
+          test -n "${{ steps.qt.outputs.android_openssl_commit }}"
       - name: Test Cyrus bundle preflight
         shell: bash
         run: bash .github/scripts/test-cyrus-bundle-status.sh

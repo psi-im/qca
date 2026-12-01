@@ -67,11 +67,15 @@ runs:
         gh release download "${{ inputs.cyrus-tag }}" --repo '${{ github.repository }}' -p "$asset"
         tar -xzf "$asset" -C cyrus
 
+    - name: Read Android OpenSSL lock
+      id: openssl_lock
+      uses: ./.github/actions/load-dependency-lock
+
     - name: Provision pinned Android OpenSSL
       shell: bash
       run: |
         git clone --filter=blob:none --no-checkout https://github.com/KDAB/android_openssl.git android-openssl
-        git -C android-openssl checkout b71f1470962019bd89534a2919f5925f93bc5779
+        git -C android-openssl checkout "${{ steps.openssl_lock.outputs.android_openssl_commit }}"
         test -f "android-openssl/ssl_3/${{ inputs.abi }}/libcrypto_3.so"
         test -f "android-openssl/ssl_3/${{ inputs.abi }}/libssl_3.so"
 
