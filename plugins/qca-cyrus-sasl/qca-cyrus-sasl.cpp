@@ -465,7 +465,8 @@ private:
             const char  *m            = nullptr;
             unsigned int clientoutlen = 0;
 
-            need               = nullptr;
+            // Preserve the pending interaction across SASL_INTERACT retries.
+            // Cyrus owns the list and frees it when the mechanism resumes.
             const QString list = result_mechlist.join(QStringLiteral(" "));
             int           r;
             while (true) {
