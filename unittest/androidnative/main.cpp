@@ -42,9 +42,9 @@ bool run()
     copy.update("bd");
     Hash expected(QStringLiteral("sha256"), provider);
     expected.update("abd");
-    if (!check(hash.final() == hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    if (!check(hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == hash.final(),
                "SHA-256 known answer")
-        || !check(copy.final() == expected.final(), "independent digest clone"))
+        || !check(SecureArray(copy.final()) == expected.final(), "independent digest clone"))
         return false;
     MessageAuthenticationCode mac(QStringLiteral("hmac(sha256)"), SymmetricKey(SecureArray(20, 0x0b)), provider);
     mac.update("Hi ");
@@ -52,14 +52,14 @@ bool run()
     mac.update("There");
     macCopy.update("There");
     auto expectedMac = hex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
-    if (!check(mac.final() == expectedMac && macCopy.final() == expectedMac, "RFC 4231 HMAC and clone"))
+    if (!check(expectedMac == mac.final() && expectedMac == macCopy.final(), "RFC 4231 HMAC and clone"))
         return false;
 
     bool threadOk = false;
     std::thread worker([&] {
         Hash workerHash(QStringLiteral("sha256"), provider);
         workerHash.update("abc");
-        threadOk = workerHash.final() == hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        threadOk = hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == workerHash.final();
     });
     worker.join();
     if (!check(threadOk, "JNI from native thread"))
@@ -71,9 +71,9 @@ bool run()
     const auto ciphertext = hex("cea7403d4d606b6e074ec5d3baf39d18");
     const auto tag = hex("d0d1c8a799996bf0265b98b5d48ab919");
     Cipher enc(QStringLiteral("aes256"), Cipher::GCM, Cipher::NoPadding, Encode, key, iv, AuthTag(16), provider);
-    auto encrypted = enc.update(SecureArray(7));
-    encrypted += enc.update(SecureArray(9));
-    encrypted += enc.final();
+    SecureArray encrypted(enc.update(SecureArray(7)));
+    encrypted += SecureArray(enc.update(SecureArray(9)));
+    encrypted += SecureArray(enc.final());
     if (!check(enc.ok() && encrypted == ciphertext && enc.tag() == tag, "NIST AES-256-GCM encryption"))
         return false;
 
@@ -81,7 +81,7 @@ bool run()
     auto pending = dec.update(ciphertext);
     Cipher decCopy(dec);
     if (!check(dec.ok() && pending.isEmpty(), "no unauthenticated plaintext")
-        || !check(dec.final() == plain && dec.ok() && decCopy.final() == plain && decCopy.ok(), "GCM decryption clone"))
+        || !check(plain == dec.final() && dec.ok() && plain == decCopy.final() && decCopy.ok(), "GCM decryption clone"))
         return false;
     auto badTag = tag;
     badTag[0] ^= 1;
