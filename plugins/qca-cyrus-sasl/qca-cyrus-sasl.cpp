@@ -476,12 +476,14 @@ private:
                     r = sasl_client_start(con, list.toLatin1().data(), &need, &clientout, &clientoutlen, &m);
                 else
                     r = sasl_client_start(con, list.toLatin1().data(), &need, nullptr, nullptr, &m);
+                // On a resumed start Cyrus does not set the mechanism again.
+                if (m)
+                    out_mech = QString::fromLatin1(m);
                 if (r != SASL_INTERACT)
                     break;
 
                 params.applyInteract(need);
                 if (params.missingAny()) {
-                    out_mech      = QString::fromLatin1(m);
                     result_result = Params;
                     return;
                 }
@@ -492,7 +494,6 @@ private:
                 return;
             }
 
-            out_mech = QString::fromLatin1(m);
 #ifdef HAVE_SASL_CHANNEL_BINDING
             if (channelBindingSet) {
                 const QString plusMechanism = out_mech + QStringLiteral("-PLUS");
