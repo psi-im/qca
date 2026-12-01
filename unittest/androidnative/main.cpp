@@ -52,20 +52,20 @@ bool run()
     const QByteArray input(131101, 'x');
     Hash whole(QStringLiteral("sha256"), provider);
     whole.update(input);
-    const auto reference = whole.final();
+    const auto reference = whole.final().toByteArray();
     Hash split(QStringLiteral("sha256"), provider);
     QElapsedTimer timer;
     timer.start();
     for (int offset = 0; offset < input.size(); offset += 37)
         split.update(input.mid(offset, 37));
     const auto elapsed = timer.nsecsElapsed();
-    if (!check(!reference.isEmpty() && split.final() == reference, "reused digest scratch and partial blocks"))
+    if (!check(!reference.isEmpty() && split.final().toByteArray() == reference, "reused digest scratch and partial blocks"))
         return false;
     whole.update(input.left(65537));
     Hash fork(whole);
     whole.update(input.mid(65537));
     fork.update(input.mid(65537));
-    if (!check(whole.final() == reference && fork.final() == reference, "large digest clone and reset"))
+    if (!check(whole.final().toByteArray() == reference && fork.final().toByteArray() == reference, "large digest clone and reset"))
         return false;
     qInfo() << "QCA_ANDROID_NATIVE_HASH_37B_NS:" << elapsed << "bytes:" << input.size();
 
