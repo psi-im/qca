@@ -25,6 +25,11 @@
 
 #include <QTest>
 #include <QtCrypto>
+#include <atomic>
+#include <cstddef>
+#include <cstring>
+#include <thread>
+#include <vector>
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -38,6 +43,9 @@ private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
     void testAll();
+    void rawAllocation();
+    void concurrentAllocation();
+    void initializerLifetime();
 
 private:
     QCA::Initializer *m_init;
@@ -140,6 +148,90 @@ void SecureArrayUnitTest::testAll()
 
     // test for a possible problem with operator[]
     QVERIFY((secureArray[0] == (char)0x63));
+}
+
+void SecureArrayUnitTest::rawAllocation()
+{
+    qca_secure_free(nullptr);
+    QVERIFY(qca_secure_alloc(-1) == nullptr);
+    auto *p = static_cast<unsigned char *>(qca_secure_alloc(37));
+    QVERIFY(p);
+    QCOMPARE(reinterpret_cast<quintptr>(p) % alignof(std::max_align_t), quintptr(0));
+    for (int i = 0; i < 37; ++i)
+        QCOMPARE(p[i], static_cast<unsigned char>(0));
+    std::memset(p, 0xa5, 37);
+    QVERIFY(qca_secure_realloc(p, -1) == nullptr);
+    p = static_cast<unsigned char *>(qca_secure_realloc(p, 131073));
+    QVERIFY(p);
+    for (int i = 0; i < 37; ++i)
+        QCOMPARE(p[i], static_cast<unsigned char>(0xa5));
+    QCOMPARE(p[37], static_cast<unsigned char>(0));
+    QCOMPARE(p[131072], static_cast<unsigned char>(0));
+    p = static_cast<unsigned char *>(qca_secure_realloc(p, 17));
+    QVERIFY(p);
+    for (int i = 0; i < 17; ++i)
+        QCOMPARE(p[i], static_cast<unsigned char>(0xa5));
+    qca_secure_free(p);
+    p = static_cast<unsigned char *>(qca_secure_alloc(17));
+    QVERIFY(p);
+    for (int i = 0; i < 17; ++i)
+        QCOMPARE(p[i], static_cast<unsigned char>(0));
+    qca_secure_free(p);
+
+    QCA::SecureArray a(19, 's');
+    QVERIFY(a.resize(71));
+    QCOMPARE(a.toByteArray(), QByteArray(19, 's') + QByteArray(52, '\0'));
+    QCOMPARE(a.constData()[a.size()], '\0');
+    QVERIFY(a.resize(3));
+    QCOMPARE(a.toByteArray(), QByteArray(3, 's'));
+    QCOMPARE(a.constData()[a.size()], '\0');
+}
+
+void SecureArrayUnitTest::concurrentAllocation()
+{
+    std::atomic<bool> ok { true };
+    std::vector<std::thread> workers;
+    for (int worker = 0; worker < 4; ++worker) {
+        workers.emplace_back([worker, &ok] {
+            for (int round = 0; round < 300; ++round) {
+                const int size = 1 + (round * 37 + worker) % 4096;
+                QCA::SecureArray a(size, char('a' + worker));
+                QCA::SecureArray copy(a);
+                copy.resize(size + 7);
+                if (a.size() != size || copy.constData()[size - 1] != char('a' + worker)
+                    || copy.constData()[size] != 0 || copy.constData()[size + 7] != 0)
+                    ok = false;
+                QCA::BigInteger n(1234);
+                n *= QCA::BigInteger(5678);
+                if (n != QCA::BigInteger(7006652))
+                    ok = false;
+            }
+        });
+    }
+    for (auto &worker : workers)
+        worker.join();
+    QVERIFY(ok.load());
+}
+
+void SecureArrayUnitTest::initializerLifetime()
+{
+    QCA::SecureArray a(33, 'x');
+    QCA::BigInteger n("123456789012345678901234567890");
+    void *p = qca_secure_alloc(20);
+    std::memset(p, 0x5a, 20);
+    delete m_init;
+    m_init = nullptr;
+
+    QCOMPARE(a.toByteArray(), QByteArray(33, 'x'));
+    QCOMPARE(n.toString(), QStringLiteral("123456789012345678901234567890"));
+    QCOMPARE(static_cast<unsigned char *>(p)[19], static_cast<unsigned char>(0x5a));
+
+    m_init = new QCA::Initializer;
+    a.resize(40);
+    QCOMPARE(a.toByteArray(), QByteArray(33, 'x') + QByteArray(7, '\0'));
+    n += QCA::BigInteger(1);
+    QCOMPARE(n.toString(), QStringLiteral("123456789012345678901234567891"));
+    qca_secure_free(p);
 }
 
 QTEST_MAIN(SecureArrayUnitTest)

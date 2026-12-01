@@ -1,0 +1,280 @@
+/*
+ * Private secure memory pool for QCA.
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ */
+#include "qca_securememory_p.h"
+
+#include <QtGlobal>
+#include <algorithm>
+#include <cstdlib>
+#include <limits>
+#include <list>
+#include <mutex>
+#include <new>
+#include <vector>
+
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#elif defined(Q_OS_UNIX)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
+
+namespace QCA {
+
+void secureWipe(void *p, std::size_t bytes) noexcept
+{
+    auto *out = static_cast<volatile unsigned char *>(p);
+    while (bytes--)
+        *out++ = 0;
+}
+
+namespace {
+constexpr std::size_t Unit = alignof(std::max_align_t);
+constexpr std::size_t Slab = 64 * 1024;
+
+std::size_t roundUp(std::size_t n, std::size_t alignment)
+{
+    if (n > std::numeric_limits<std::size_t>::max() - (alignment - 1))
+        throw std::bad_alloc();
+    return ((n + alignment - 1) / alignment) * alignment;
+}
+
+std::size_t pageSize()
+{
+#ifdef Q_OS_WIN
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return info.dwPageSize;
+#elif defined(Q_OS_UNIX)
+    const long n = sysconf(_SC_PAGESIZE);
+    return n > 0 ? std::size_t(n) : 4096;
+#else
+    return 4096;
+#endif
+}
+
+struct Region {
+    const std::size_t size;
+    const bool dedicated;
+    std::vector<unsigned char> used;
+    unsigned char *data = nullptr;
+    bool locked = false;
+    bool reserve = false;
+    bool retired = false;
+    std::size_t live = 0;
+    std::size_t firstFree = 0;
+
+    Region(std::size_t bytes, bool direct, bool lock)
+        : size(roundUp(bytes, pageSize())), dedicated(direct),
+          used(direct ? 0 : size / Unit, 0)
+    {
+#ifdef Q_OS_WIN
+        data = static_cast<unsigned char *>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (data && lock)
+            locked = VirtualLock(data, size) != 0;
+#elif defined(Q_OS_UNIX)
+        void *p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p != MAP_FAILED) {
+            data = static_cast<unsigned char *>(p);
+#ifdef MADV_DONTDUMP
+            (void)madvise(data, size, MADV_DONTDUMP);
+#elif defined(MADV_NOCORE)
+            (void)madvise(data, size, MADV_NOCORE);
+#endif
+            if (lock)
+                locked = mlock(data, size) == 0;
+        }
+#else
+        Q_UNUSED(lock);
+        data = static_cast<unsigned char *>(std::calloc(1, size));
+#endif
+        if (!data)
+            throw std::bad_alloc();
+    }
+
+    Region(const Region &) = delete;
+    Region &operator=(const Region &) = delete;
+
+    ~Region()
+    {
+        // Every returned allocation is wiped before its slots become free.
+        // Wipe the entire backing region as well before releasing it.
+        secureWipe(data, size);
+#ifdef Q_OS_WIN
+        if (locked)
+            VirtualUnlock(data, size);
+        VirtualFree(data, 0, MEM_RELEASE);
+#elif defined(Q_OS_UNIX)
+        if (locked)
+            munlock(data, size);
+        munmap(data, size);
+#else
+        std::free(data);
+#endif
+    }
+
+    unsigned char *take(std::size_t units)
+    {
+        if (retired || dedicated || units > used.size() - firstFree)
+            return nullptr;
+        std::size_t run = 0;
+        for (std::size_t i = firstFree; i < used.size(); ++i) {
+            run = used[i] ? 0 : run + 1;
+            if (run == units) {
+                const std::size_t start = i + 1 - units;
+                std::fill_n(used.begin() + start, units, 1);
+                while (firstFree < used.size() && used[firstFree])
+                    ++firstFree;
+                return data + start * Unit;
+            }
+        }
+        return nullptr;
+    }
+
+    void release(unsigned char *p, std::size_t units)
+    {
+        if (!dedicated) {
+            const std::size_t start = std::size_t(p - data) / Unit;
+            std::fill_n(used.begin() + start, units, 0);
+            firstFree = std::min(firstFree, start);
+        }
+    }
+};
+
+struct alignas(std::max_align_t) Header {
+    Region *region;
+    std::size_t bytes;
+};
+
+std::size_t allocationBytes(std::size_t bytes)
+{
+    if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Header))
+        throw std::bad_alloc();
+    return roundUp(sizeof(Header) + std::max<std::size_t>(1, bytes), Unit);
+}
+
+class Pool {
+public:
+    std::mutex mutex;
+    std::list<Region> regions;
+    bool active = false;
+    bool lockedReserve = false;
+    std::size_t unlockedLive = 0;
+};
+
+// The control object has process lifetime; deinit releases all idle mappings.
+// Live SecureArray/BigInteger objects may outlive an Initializer. Their retired
+// mappings stay valid until the last allocation is freed.
+Pool &pool()
+{
+    static Pool *const instance = new Pool;
+    return *instance;
+}
+}
+
+void secureMemoryInit(int preallocKiB)
+{
+    auto &p = pool();
+    std::lock_guard<std::mutex> guard(p.mutex);
+    if (p.active)
+        return;
+    const auto kb = std::size_t(std::max(64, preallocKiB));
+    if (kb > std::numeric_limits<std::size_t>::max() / 1024)
+        throw std::bad_alloc();
+    p.regions.emplace_back(kb * 1024, false, true);
+    auto &r = p.regions.back();
+    r.reserve = true;
+    p.lockedReserve = r.locked;
+    p.active = true;
+}
+
+void secureMemoryDeinit()
+{
+    auto &p = pool();
+    std::lock_guard<std::mutex> guard(p.mutex);
+    p.active = false;
+    p.lockedReserve = false;
+    for (auto it = p.regions.begin(); it != p.regions.end();) {
+        if (it->live == 0) {
+            it = p.regions.erase(it);
+        } else {
+            it->retired = true;
+            it->reserve = false;
+            ++it;
+        }
+    }
+}
+
+bool secureMemoryAvailable()
+{
+    auto &p = pool();
+    std::lock_guard<std::mutex> guard(p.mutex);
+    return p.active && p.lockedReserve && p.unlockedLive == 0;
+}
+
+void *secureAllocate(std::size_t bytes)
+{
+    const auto total = allocationBytes(bytes);
+    const auto units = total / Unit;
+    auto &p = pool();
+    std::lock_guard<std::mutex> guard(p.mutex);
+    Region *region = nullptr;
+    unsigned char *slot = nullptr;
+    // Prefer locked regions. An unlocked reserve is useful when locking is
+    // unavailable, but never claim that such storage is protected from swap.
+    for (bool locked : { true, false }) {
+        for (auto &r : p.regions) {
+            if (r.locked != locked)
+                continue;
+            if ((slot = r.take(units))) {
+                region = &r;
+                break;
+            }
+        }
+        if (region)
+            break;
+    }
+    if (!region) {
+        const bool direct = total > Slab / 2 || !p.active;
+        p.regions.emplace_back(direct ? total : Slab, direct, p.active);
+        region = &p.regions.back();
+        slot = direct ? region->data : region->take(units);
+    }
+    ++region->live;
+    if (!region->locked)
+        ++p.unlockedLive;
+    auto *header = new (slot) Header { region, bytes };
+    return header + 1;
+}
+
+std::size_t secureAllocationSize(const void *p) noexcept
+{
+    return p ? (static_cast<const Header *>(p) - 1)->bytes : 0;
+}
+
+void secureFree(void *ptr) noexcept
+{
+    if (!ptr)
+        return;
+    auto &p = pool();
+    std::lock_guard<std::mutex> guard(p.mutex);
+    auto *header = static_cast<Header *>(ptr) - 1;
+    auto *region = header->region;
+    const auto total = allocationBytes(header->bytes);
+    auto *slot = reinterpret_cast<unsigned char *>(header);
+    secureWipe(slot, total);
+    region->release(slot, total / Unit);
+    if (!region->locked)
+        --p.unlockedLive;
+    if (--region->live == 0 && !region->reserve) {
+        for (auto it = p.regions.begin(); it != p.regions.end(); ++it) {
+            if (&*it == region) {
+                p.regions.erase(it);
+                break;
+            }
+        }
+    }
+}
+
+} // namespace QCA

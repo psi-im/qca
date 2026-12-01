@@ -126,7 +126,7 @@ typedef QList<Provider *> ProviderList;
 */
 enum MemoryMode
 {
-    Practical,            ///< mlock and drop root if available, else mmap
+    Practical,            ///< Lock anonymous memory if available, and drop root
     Locking,              ///< mlock and drop root
     LockingKeepPrivileges ///< mlock, retaining root privileges
 };
@@ -169,9 +169,13 @@ QCA_EXPORT void init(MemoryMode m, int prealloc);
 QCA_EXPORT void deinit();
 
 /**
-   Test if secure storage memory is available
+   Test if the preallocated secure memory is locked and no live secure
+   allocations have fallen back to unlocked memory.
 
-  \return true if secure storage memory is available
+   Secure allocations are always wiped on release, but may be pageable
+   if the operating system refuses to lock additional memory.
+
+  \return true if locked secure storage is available
 */
 QCA_EXPORT bool haveSecureMemory();
 

@@ -21,6 +21,7 @@
  */
 
 #include "qca_core.h"
+#include "qca_securememory_p.h"
 
 #include "qca_cert.h"
 #include "qca_keystore.h"
@@ -68,10 +69,6 @@ int qcaPatchVersion()
 
 namespace QCA {
 
-// from qca_tools
-bool botan_init(int prealloc, bool mmap);
-void botan_deinit();
-
 // from qca_default
 Provider *create_default_provider();
 
@@ -82,7 +79,6 @@ class Global
 {
 public:
     int                        refs;
-    bool                       secmem;
     bool                       loaded;
     bool                       first_scan;
     QString                    app_name;
@@ -101,7 +97,6 @@ public:
     Global()
     {
         refs       = 0;
-        secmem     = false;
         loaded     = false;
         first_scan = false;
         rng        = nullptr;
@@ -205,15 +200,10 @@ void init(MemoryMode mode, int prealloc)
         return;
     }
 
-    bool allow_mmap_fallback = false;
-    bool drop_root           = false;
-    if (mode == Practical) {
-        allow_mmap_fallback = true;
-        drop_root           = true;
-    } else if (mode == Locking)
-        drop_root = true;
+    const bool drop_root = mode == Practical || mode == Locking;
 
-    bool secmem = botan_init(prealloc, allow_mmap_fallback);
+    // Reserve and lock pages before dropping privileges.
+    secureMemoryInit(prealloc);
 
     if (drop_root) {
 #if defined(Q_OS_UNIX) && !defined(Q_OS_ANDROID)
@@ -223,7 +213,6 @@ void init(MemoryMode mode, int prealloc)
     }
 
     global         = new Global;
-    global->secmem = secmem;
     ++(global->refs);
 
     // for maximum setuid safety, qca should be initialized before qapp:
@@ -265,7 +254,7 @@ void deinit()
 
         delete global;
         global = nullptr;
-        botan_deinit();
+        secureMemoryDeinit();
     }
 }
 
@@ -303,7 +292,7 @@ bool haveSecureMemory()
     if (!global_check())
         return false;
 
-    return global->secmem;
+    return secureMemoryAvailable();
 }
 
 bool haveSecureRandom()
