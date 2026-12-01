@@ -137,7 +137,7 @@ jobs:
   linux-sanitizers:
     name: Linux sanitizers (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -185,6 +185,45 @@ jobs:
         if: matrix.flags == 'thread'
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
+      # TSan must see Qt's internal synchronization (QWaitCondition, queued
+      # delivery and implicit sharing). Do not suppress reports from Qt APIs.
+      - id: qt
+        if: matrix.flags == 'thread'
+        uses: ./.github/actions/load-dependency-lock
+      - name: Restore instrumented QtBase
+        if: matrix.flags == 'thread'
+        id: qt-tsan-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/qt-tsan
+          key: qtbase-tsan-ubuntu24-clang18-${{ steps.qt.outputs.qt_version }}-v1
+      - name: Build instrumented QtBase
+        if: matrix.flags == 'thread' && steps.qt-tsan-cache.outputs.cache-hit != 'true'
+        env:
+          QT_VERSION: ${{ steps.qt.outputs.qt_version }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "v$QT_VERSION" https://github.com/qt/qtbase.git "$RUNNER_TEMP/qtbase-src"
+          mkdir -p "$RUNNER_TEMP/qtbase-build"
+          cd "$RUNNER_TEMP/qtbase-build"
+          "$RUNNER_TEMP/qtbase-src/configure" \
+            -prefix "$RUNNER_TEMP/qt-tsan" -release -opensource -confirm-license \
+            -sanitize thread -no-gui -no-widgets -no-dbus \
+            -nomake tests -nomake examples
+          cmake --build . --parallel 4
+          cmake --install .
+      - name: Cache instrumented QtBase
+        if: matrix.flags == 'thread' && steps.qt-tsan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/qt-tsan
+          key: ${{ steps.qt-tsan-cache.outputs.cache-primary-key }}
+      - name: Select instrumented QtBase
+        if: matrix.flags == 'thread'
+        run: |
+          echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/qt-tsan" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/qt-tsan/lib" >> "$GITHUB_ENV"
+
       - name: Configure instrumented QCA and plugins
         env:
           SANITIZERS: ${{ matrix.flags }}
@@ -200,6 +239,9 @@ jobs:
             -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=$SANITIZERS" \
             -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl' \
             -DBUILD_TESTS=ON
+          if [[ "$SANITIZERS" == thread ]]; then
+            grep -Fx "Qt6_DIR:PATH=$RUNNER_TEMP/qt-tsan/lib/cmake/Qt6" build-sanitizers/CMakeCache.txt
+          fi
       - run: cmake --build build-sanitizers --parallel 2
       - name: Run all tests with sanitizers enabled
         run: ctest --test-dir build-sanitizers --output-on-failure --no-tests=error --timeout 180
