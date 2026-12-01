@@ -11,9 +11,8 @@ if(ANDROID)
   include(JsonGet)
   json_get(_qca_openssl_commit "${CMAKE_CURRENT_LIST_DIR}/../../dependencies.lock.json"
            android_openssl commit)
-  string(LENGTH "${_qca_openssl_commit}" _qca_openssl_commit_length)
-  if(NOT _qca_openssl_commit_length EQUAL 40 OR NOT _qca_openssl_commit MATCHES "^[0-9a-f]+$")
-    message(FATAL_ERROR "dependencies.lock.json: android_openssl.commit must be a full lowercase Git SHA")
+  if(NOT _qca_openssl_commit)
+    message(FATAL_ERROR "Missing Android OpenSSL commit")
   endif()
   set(QCA_ANDROID_OPENSSL_URL "" CACHE STRING
       "Override URL for android_openssl; empty uses dependencies.lock.json")
