@@ -8,6 +8,7 @@
 #endif
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 using namespace QCA;
 
@@ -185,9 +186,7 @@ public:
     {
         if (state) {
             Jni j;
-            if (j.env)
-                j.env->DeleteGlobalRef(state);
-            state = nullptr;
+            release(j);
         }
     }
     bool setup(const char *algorithm)
@@ -209,13 +208,13 @@ public:
             JavaBytes bytes(j, size);
             if (!bytes.write(input.constData() + offset, size)
                 || !j.invoke(state, cls, "update", "([B)V", bytes.value)) {
-                clear();
+                release(j);
                 return false;
             }
             offset += size;
         }
         if (!j.good || !cls) {
-            clear();
+            release(j);
             return false;
         }
         return true;
@@ -231,11 +230,16 @@ public:
         const int size = bytes.size();
         if (size <= 0 || !bytes.read(out, size))
             out.clear();
-        clear();
+        release(j);
         return out;
     }
-    bool valid() const { return state != nullptr; }
 private:
+    void release(Jni &j)
+    {
+        if (state && j.env)
+            j.env->DeleteGlobalRef(state);
+        state = nullptr;
+    }
     jobject state = nullptr;
 };
 
@@ -469,9 +473,17 @@ class AndroidProvider : public Provider
 public:
     int qcaVersion() const override { return QCA_VERSION; }
     QString name() const override { return QStringLiteral("qca-android"); }
-    void init() override
+    QStringList features() const override
     {
-        available.clear();
+        // Aggregate feature queries can precede Provider::init(). Probe once
+        // on the first query, with synchronization for concurrent callers.
+        std::call_once(probed, [this] { const_cast<AndroidProvider *>(this)->probe(); });
+        return available;
+    }
+    void init() override { features(); }
+private:
+    void probe()
+    {
         AndroidRandom random(this);
         if (random.nextBytes(1).size() == 1)
             available << QStringLiteral("random");
@@ -493,10 +505,10 @@ public:
                 available << gcmName(size);
         }
     }
-    QStringList features() const override { return available; }
+public:
     Context *createContext(const QString &type) override
     {
-        if (!available.contains(type))
+        if (!features().contains(type))
             return nullptr;
         if (type == QLatin1String("random"))
             return new AndroidRandom(this);
@@ -512,6 +524,7 @@ public:
         return nullptr;
     }
 private:
+    mutable std::once_flag probed;
     QStringList available;
 };
 
