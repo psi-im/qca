@@ -9,8 +9,8 @@ if(ANDROID)
   set(QCA_ANDROID_OPENSSL_ROOT "" CACHE PATH
       "Path to a KDAB android_openssl checkout")
   set(QCA_ANDROID_OPENSSL_URL
-      "https://github.com/KDAB/android_openssl/archive/refs/heads/master.zip"
-      CACHE STRING "URL used to fetch android_openssl when no local checkout is found")
+      "https://github.com/KDAB/android_openssl/archive/b71f1470962019bd89534a2919f5925f93bc5779.zip"
+      CACHE STRING "URL used to fetch the pinned Android OpenSSL bundle when no local checkout is found")
   option(QCA_ANDROID_OPENSSL_FETCH
          "Fetch android_openssl when building for Android and no local checkout is found"
          ON)
