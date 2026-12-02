@@ -212,9 +212,6 @@ void init(MemoryMode mode, int prealloc)
 #endif
     }
 
-    global         = new Global;
-    ++(global->refs);
-
     // for maximum setuid safety, qca should be initialized before qapp:
     //
     //   int main(int argc, char **argv)
@@ -228,7 +225,16 @@ void init(MemoryMode mode, int prealloc)
     // qapp to deinit before qca, which can cause problems with any
     // plugins that have active objects (notably KeyStore).  we'll use a
     // post routine to force qca to deinit first.
-    qAddPostRoutine(deinit);
+    try {
+        global = new Global;
+        ++(global->refs);
+        qAddPostRoutine(deinit);
+    } catch (...) {
+        delete global;
+        global = nullptr;
+        secureMemoryDeinit();
+        throw;
+    }
 }
 
 void init()
@@ -289,9 +295,6 @@ Random *global_random()
 
 bool haveSecureMemory()
 {
-    if (!global_check())
-        return false;
-
     return secureMemoryAvailable();
 }
 

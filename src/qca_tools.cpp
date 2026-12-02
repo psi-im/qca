@@ -50,14 +50,11 @@ void *qca_secure_realloc(void *p, int bytes)
 {
     if (bytes < 0)
         return nullptr;
-    if (!p)
-        return qca_secure_alloc(bytes);
-    if (QCA::secureResizeInPlace(p, std::size_t(bytes)))
-        return p;
-    void *replacement = qca_secure_alloc(bytes);
-    std::memcpy(replacement, p, qMin(QCA::secureAllocationSize(p), std::size_t(bytes)));
-    qca_secure_free(p);
-    return replacement;
+    try {
+        return QCA::secureReallocate(p, std::size_t(bytes));
+    } catch (const std::bad_alloc &) {
+        qFatal("QCA: secure memory allocation failed");
+    }
 }
 
 namespace QCA {
@@ -113,7 +110,8 @@ static bool ai_resize(alloc_info *ai, int new_size)
         return false;
     if (new_size == ai->size)
         return true;
-    if (ai->sec && new_size > 0 && ai->data && secureResizeInPlace(ai->data, std::size_t(new_size) + 1)) {
+    if (ai->sec && new_size > 0) {
+        ai->data           = static_cast<char *>(secureReallocate(ai->data, std::size_t(new_size) + 1));
         ai->size = new_size;
         ai->data[new_size] = '\0';
         return true;
