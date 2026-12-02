@@ -33,7 +33,10 @@ public:
 
 struct BigIntegerBackendAccess
 {
-    static const Botan::BigInt &get(const BigInteger &value) { return value.d->n; }
+    // Botan may cache significant word counts or grow internal storage in
+    // const operations. Never operate directly on an implicitly shared
+    // BigInt; published storage is immutable, including its internal cache.
+    static Botan::BigInt get(const BigInteger &value) { return value.d.constData()->n; }
     static BigInteger make(Botan::BigInt value)
     {
         BigInteger result;
@@ -75,21 +78,27 @@ BigInteger &BigInteger::operator=(const QString &s)
 // self-aliasing and implicitly shared operands without order dependencies.
 BigInteger &BigInteger::operator+=(const BigInteger &i)
 {
-    auto result = d.constData()->n + i.d->n;
+    auto lhs = BigIntegerBackendAccess::get(*this);
+    auto rhs = BigIntegerBackendAccess::get(i);
+    auto result = lhs + rhs;
     d->n = std::move(result);
     return *this;
 }
 
 BigInteger &BigInteger::operator-=(const BigInteger &i)
 {
-    auto result = d.constData()->n - i.d->n;
+    auto lhs = BigIntegerBackendAccess::get(*this);
+    auto rhs = BigIntegerBackendAccess::get(i);
+    auto result = lhs - rhs;
     d->n = std::move(result);
     return *this;
 }
 
 BigInteger &BigInteger::operator*=(const BigInteger &i)
 {
-    auto result = d.constData()->n * i.d->n;
+    auto lhs = BigIntegerBackendAccess::get(*this);
+    auto rhs = BigIntegerBackendAccess::get(i);
+    auto result = lhs * rhs;
     d->n = std::move(result);
     return *this;
 }
@@ -97,7 +106,9 @@ BigInteger &BigInteger::operator*=(const BigInteger &i)
 BigInteger &BigInteger::operator/=(const BigInteger &i)
 {
     try {
-        auto result = d.constData()->n / i.d->n;
+        auto lhs = BigIntegerBackendAccess::get(*this);
+        auto rhs = BigIntegerBackendAccess::get(i);
+        auto result = lhs / rhs;
         d->n = std::move(result);
     } catch (const std::exception &) {
         qFatal("QCA: integer division error");
@@ -108,7 +119,9 @@ BigInteger &BigInteger::operator/=(const BigInteger &i)
 BigInteger &BigInteger::operator%=(const BigInteger &i)
 {
     try {
-        auto result = d.constData()->n % i.d->n;
+        auto lhs = BigIntegerBackendAccess::get(*this);
+        auto rhs = BigIntegerBackendAccess::get(i);
+        auto result = lhs % rhs;
         d->n = std::move(result);
     } catch (const std::exception &) {
         qFatal("QCA: integer modulo error");
@@ -116,7 +129,12 @@ BigInteger &BigInteger::operator%=(const BigInteger &i)
     return *this;
 }
 
-int BigInteger::compare(const BigInteger &n) const { return d->n.cmp(n.d->n); }
+int BigInteger::compare(const BigInteger &n) const
+{
+    const auto lhs = BigIntegerBackendAccess::get(*this);
+    const auto rhs = BigIntegerBackendAccess::get(n);
+    return lhs.cmp(rhs);
+}
 
 QTextStream &operator<<(QTextStream &stream, const BigInteger &b)
 {
@@ -125,17 +143,18 @@ QTextStream &operator<<(QTextStream &stream, const BigInteger &b)
 
 SecureArray BigInteger::toArray() const
 {
-    const auto bytes = d->n.bytes();
+    const auto n = BigIntegerBackendAccess::get(*this);
+    const auto bytes = n.bytes();
     if (bytes == 0)
         return SecureArray(1);
     // Preserve QCA's historical sign-extension convention, including the
     // extra leading byte for negative magnitudes with the top bit set.
-    const int offset = d->n.get_bit(bytes * 8 - 1) ? 1 : 0;
+    const int offset = n.get_bit(bytes * 8 - 1) ? 1 : 0;
     if (bytes > static_cast<size_t>(std::numeric_limits<int>::max() - offset))
         qFatal("QCA: BigInteger serialization exceeds SecureArray capacity");
     SecureArray a(static_cast<int>(bytes) + offset);
-    d->n.serialize_to(std::span(reinterpret_cast<uint8_t *>(a.data()) + offset, bytes));
-    if (d->n.signum() < 0)
+    n.serialize_to(std::span(reinterpret_cast<uint8_t *>(a.data()) + offset, bytes));
+    if (n.signum() < 0)
         negateBinary(a);
     return a;
 }
@@ -159,7 +178,7 @@ void BigInteger::fromArray(const SecureArray &input)
 
 QString BigInteger::toString() const
 {
-    const auto decimal = d->n.to_dec_string();
+    const auto decimal = BigIntegerBackendAccess::get(*this).to_dec_string();
     return QString::fromLatin1(decimal.data(), static_cast<int>(decimal.size()));
 }
 
@@ -204,8 +223,8 @@ namespace BigIntegerMath {
 BigInteger modPow(const BigInteger &base, const BigInteger &exponent, const BigInteger &modulus)
 {
     using Access = BigIntegerBackendAccess;
-    const auto &m = Access::get(modulus);
-    const auto &e = Access::get(exponent);
+    const auto m = Access::get(modulus);
+    const auto e = Access::get(exponent);
     if (m.signum() <= 0 || e.signum() < 0)
         return BigInteger(0);
     if (m == 1)
@@ -218,7 +237,7 @@ BigInteger modPow(const BigInteger &base, const BigInteger &exponent, const BigI
 bool modInverse(const BigInteger &value, const BigInteger &modulus, BigInteger *inverse)
 {
     using Access = BigIntegerBackendAccess;
-    const auto &m = Access::get(modulus);
+    const auto m = Access::get(modulus);
     if (!inverse || m <= 1)
         return false;
     auto result = Botan::inverse_mod(Access::get(value) % m, m);
