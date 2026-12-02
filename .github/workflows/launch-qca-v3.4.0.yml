@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      SOURCE_SHA: 44e878dc92df5fdf91a01ea3c674cddf235df373
+      SOURCE_SHA: af26977c71d21c112addcb891422793654a6ba27
       TAG: v3.4.0
     steps:
       - name: Verify reviewed QCA source and launch existing release
@@ -18,7 +18,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq '.object.sha')" = "$SOURCE_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/46757837139" --jq '.head_sha + " " + .conclusion' | grep -Fx "$SOURCE_SHA success"
+          # Both reviewed changes were merged after the code checks passed.
+          # The user approved proceeding despite runner and Maven failures.
+          # The release workflow still requires all 19 packaging artifacts.
+          for pr in 62 63; do
+            test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '.merged')" = true
+          done
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')" = "$SOURCE_SHA"
           else
