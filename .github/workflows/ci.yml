@@ -244,11 +244,6 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/qt-tsan" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/qt-tsan/lib" >> "$GITHUB_ENV"
 
-      - name: Fetch pinned modern arithmetic
-        if: matrix.backend == 'botan3'
-        shell: bash
-        run: |
-          git clone --depth 1 --branch 3.14.1 https://github.com/randombit/botan.git "$RUNNER_TEMP/botan"
       - name: Configure instrumented QCA and plugins
         env:
           SANITIZERS: ${{ matrix.flags }}
@@ -258,7 +253,7 @@ jobs:
           flags="-fsanitize=$SANITIZERS -fno-omit-frame-pointer -fno-sanitize-recover=all"
           backend_opts=()
           if [[ "$BACKEND" == botan3 ]]; then
-            backend_opts+=("-DQCA_EXPERIMENTAL_BOTAN3=ON" "-DQCA_BOTAN3_SOURCE_DIR=$RUNNER_TEMP/botan")
+            backend_opts+=("-DQCA_EXPERIMENTAL_BOTAN3=ON")
           fi
           cmake -S . -B build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
