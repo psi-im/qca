@@ -7,6 +7,7 @@ on:
       - 'include/**'
       - 'unittest/**'
       - 'CMakeLists.txt'
+      - 'dependencies.lock.json'
       - '.github/workflows/botan3-experiment.yml'
   workflow_dispatch:
 
@@ -40,8 +41,19 @@ jobs:
             fi
             cmake -S . -B "build-$backend" -G Ninja \
               -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON \
+              "-DCMAKE_CXX_FLAGS=-ffunction-sections -fdata-sections" "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--gc-sections" \
               -DBUILD_PLUGINS=none -DBUILD_OSSL_STATIC_PROVIDER=OFF \
               -DBUILD_TOOLS=OFF -DBUILD_TESTS=ON "${opts[@]}"
+            if [[ "$backend" == botan3 ]]; then
+              cp -a "build-$backend/src/botan3-import" botan3-snapshot
+              # Generate the same snapshot a second time to catch nondeterministic imports.
+              cmake -S . -B "build-$backend" -DQCA_BOTAN3_SOURCE_DIR="$RUNNER_TEMP/botan"
+              diff -r botan3-snapshot "build-$backend/src/botan3-import"
+              # Build using only the snapshot, without the upstream checkout.
+              mv "$RUNNER_TEMP/botan" "$RUNNER_TEMP/botan-unused"
+              cmake -S . -B "build-$backend" -DQCA_BOTAN3_SOURCE_DIR= \
+                "-DQCA_BOTAN3_IMPORT_DIR=$PWD/botan3-snapshot"
+            fi
             cmake --build "build-$backend" --parallel 2 --target bigintunittest bigintmodunittest securearrayunittest
             ctest --test-dir "build-$backend" -R '^(BigInteger|BigIntegerModularArithmetic|SecureArray)$' \
               --output-on-failure --no-tests=error
@@ -50,11 +62,11 @@ jobs:
             echo "$backend library: $(stat -c %s "$core") bytes"
             size "$core"
             ldd "$core" | tee "$backend-ldd.txt"
-            ! grep -Ei 'lib(botan|ssl|crypto)\\.so' "$backend-ldd.txt"
+            if grep -Ei 'lib(botan|ssl|crypto)\\.so' "$backend-ldd.txt"; then exit 1; fi
             nm -D --defined-only "$core" | c++filt > "$backend-symbols.txt"
-            ! grep -E '(QcaEmbeddedBotan|Botan::)' "$backend-symbols.txt"
+            if grep -E '(QcaEmbeddedBotan|Botan::)' "$backend-symbols.txt"; then exit 1; fi
             bench=$(find "build-$backend" -type f -name bigintmodunittest -print -quit)
-            QCA_BIGINT_BENCHMARK=1 "$bench" benchmarkPower benchmarkInverse -iterations 5 \
+            QCA_BIGINT_BENCHMARK=1 "$bench" benchmarkPower benchmarkInverse -iterations 100 -median 3 \
               | tee "$backend-benchmark.txt"
           done
       - name: Preserve comparative measurements
@@ -66,4 +78,129 @@ jobs:
             *-benchmark.txt
             *-ldd.txt
             *-symbols.txt
-            build-botan3/src/botan3-config/build/build_config.json
+            botan3-snapshot/
+
+  desktop:
+    name: Modern arithmetic (${{ matrix.os }}, shared=${{ matrix.shared }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            shared: 'ON'
+          - os: windows-latest
+            shared: 'OFF'
+          - os: macos-15-intel
+            shared: 'ON'
+          - os: macos-15
+            shared: 'ON'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: qt
+        uses: ./.github/actions/load-dependency-lock
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ steps.qt.outputs.qt_version }}
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Fetch pinned source
+        shell: bash
+        run: git clone --depth 1 --branch 3.14.1 https://github.com/randombit/botan.git "$RUNNER_TEMP/botan"
+      - name: Configure, build and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          botan="$RUNNER_TEMP/botan"
+          if [[ "$RUNNER_OS" == Windows ]]; then botan=$(cygpath -m "$botan"); fi
+          cmake -S . -B build-modern -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON -DBUILD_SHARED_LIBS=${{ matrix.shared }} \
+            -DBUILD_PLUGINS=none -DBUILD_OSSL_STATIC_PROVIDER=OFF -DBUILD_TOOLS=OFF -DBUILD_TESTS=ON \
+            -DOSX_FRAMEWORK=OFF -DQCA_EXPERIMENTAL_BOTAN3=ON "-DQCA_BOTAN3_SOURCE_DIR=$botan"
+          cmake --build build-modern --parallel 2 --target bigintunittest bigintmodunittest securearrayunittest
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export PATH="$(cygpath -u "$QT_ROOT_DIR")/bin:$PWD/build-modern/bin:$PWD/build-modern/lib:$PATH"
+          else
+            export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib:${DYLD_FRAMEWORK_PATH:-}"
+            export DYLD_LIBRARY_PATH="$PWD/build-modern/lib:${DYLD_LIBRARY_PATH:-}"
+          fi
+          ctest --test-dir build-modern -R '^(BigInteger|BigIntegerModularArithmetic|SecureArray)$' --output-on-failure --no-tests=error
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: botan3-snapshot-${{ matrix.os }}-${{ matrix.shared }}
+          path: build-modern/src/botan3-import/
+
+  android:
+    name: Modern arithmetic (Android ${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            qt_arch: android_arm64_v8a
+          - abi: x86_64
+            qt_arch: android_x86_64
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: qt
+        uses: ./.github/actions/load-dependency-lock
+      - id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ steps.qt.outputs.qt_version }}
+          target: android
+          arch: ${{ matrix.qt_arch }}
+          cache: true
+      - name: Build native provider with modern BigInteger
+        shell: bash
+        env:
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch 3.14.1 https://github.com/randombit/botan.git "$RUNNER_TEMP/botan"
+          qt_cmake=$(find "$QT_ROOT_DIR" -type f -name qt-cmake -print -quit)
+          test -n "$qt_cmake"
+          "$qt_cmake" -S . -B build-modern -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DANDROID_PLATFORM=android-28 \
+            -DBUILD_WITH_QT6=ON -DBUILD_SHARED_LIBS=OFF -DLOAD_SHARED_PLUGINS=OFF \
+            -DBUILD_PLUGINS=android -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE -DQCA_ANDROID_OPENSSL_FETCH=OFF \
+            -DQCA_ANDROID_NATIVE_TEST=ON -DQCA_EXPERIMENTAL_BOTAN3=ON \
+            "-DQCA_BOTAN3_SOURCE_DIR=$RUNNER_TEMP/botan"
+          cmake --build build-modern --target qca_android_native_smoke
+      - name: Package smoke test
+        if: matrix.abi == 'x86_64'
+        run: cmake --build build-modern --target qca_android_native_smoke_make_apk
+      - name: Enable KVM
+        if: matrix.abi == 'x86_64'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exercise native provider and arithmetic
+        if: matrix.abi == 'x86_64'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash unittest/androidnative/run-apk.sh build-modern
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: botan3-snapshot-android-${{ matrix.abi }}
+          path: build-modern/src/botan3-import/

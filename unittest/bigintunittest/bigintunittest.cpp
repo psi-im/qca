@@ -25,6 +25,7 @@
 
 #include <QTest>
 #include <QtCrypto>
+#include <limits>
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -38,6 +39,8 @@ private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
     void allTests();
+    void serialization();
+    void aliasedArithmetic();
 
 private:
     QCA::Initializer *m_init;
@@ -1138,6 +1141,57 @@ void BigIntUnitTest::allTests()
     QCOMPARE(result,
              QCA::BigInteger(QStringLiteral("16999114412395875425380131317366297733785087027335837895164052160107715299"
                                             "4474340806917796870911557233689087731465724")));
+}
+
+void BigIntUnitTest::serialization()
+{
+    using QCA::BigInteger;
+    using QCA::SecureArray;
+    struct Row {
+        const char *value;
+        const char *wire;
+    };
+    // Preserve QCA's historical extra sign byte, including -128 and -32768.
+    const Row rows[] = {
+        {"0", "00"}, {"127", "7f"}, {"128", "0080"}, {"255", "00ff"},
+        {"256", "0100"}, {"-1", "ff"}, {"-127", "81"}, {"-128", "ff80"},
+        {"-129", "ff7f"}, {"-255", "ff01"}, {"-256", "ff00"},
+        {"32768", "008000"}, {"-32768", "ff8000"},
+        {"18446744073709551615", "00ffffffffffffffff"},
+        {"-18446744073709551615", "ff0000000000000001"},
+    };
+    for (const auto &row : rows) {
+        const BigInteger n(row.value);
+        const auto wire = QByteArray::fromHex(row.wire);
+        QCOMPARE(n.toArray().toByteArray(), wire);
+        QCOMPARE(BigInteger(SecureArray(wire)), n);
+    }
+    QCOMPARE(BigInteger(SecureArray(QByteArray::fromHex("80"))), BigInteger(-128));
+    QCOMPARE(BigInteger(std::numeric_limits<int>::min()).toString(),
+             QString::number(std::numeric_limits<int>::min()));
+    BigInteger n(23);
+    QVERIFY(!n.fromString(QStringLiteral("123z")));
+    QCOMPARE(n, BigInteger(23));
+    QVERIFY(n.fromString(QStringLiteral("-0X0100")));
+    QCOMPARE(n, BigInteger(-256));
+}
+
+void BigIntUnitTest::aliasedArithmetic()
+{
+    using QCA::BigInteger;
+    const BigInteger original("0xfedcba98765432100123456789abcdef0123456789abcdef0123456789abcdef");
+    BigInteger expected = original;
+    expected *= original;
+    BigInteger n = original;
+    n *= n;
+    QCOMPARE(n, expected);
+    QCOMPARE(original, BigInteger("0xfedcba98765432100123456789abcdef0123456789abcdef0123456789abcdef"));
+    n /= n;
+    QCOMPARE(n, BigInteger(1));
+    n += n;
+    QCOMPARE(n, BigInteger(2));
+    n -= n;
+    QCOMPARE(n, BigInteger(0));
 }
 
 QTEST_MAIN(BigIntUnitTest)

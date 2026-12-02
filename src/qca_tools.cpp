@@ -551,7 +551,7 @@ BigInteger::BigInteger(int i)
 {
     d = new Private;
     if (i < 0) {
-        d->n = Botan::BigInt(i * (-1));
+        d->n = Botan::BigInt(static_cast<quint32>(-static_cast<qint64>(i)));
         d->n.set_sign(Botan::BigInt::Negative);
     } else {
         d->n = Botan::BigInt(i);
@@ -606,7 +606,9 @@ BigInteger &BigInteger::operator-=(const BigInteger &i)
 
 BigInteger &BigInteger::operator*=(const BigInteger &i)
 {
-    d->n *= i.d->n;
+    // Legacy Botan does not support all self-aliasing multiplications.
+    const BigInteger rhs(i);
+    d->n *= rhs.d->n;
     return *this;
 }
 
