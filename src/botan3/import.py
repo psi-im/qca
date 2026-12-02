@@ -66,7 +66,7 @@ def main():
             "--minimized-build", "--enable-modules=bigint,numbertheory",
             "--disable-modules=locking_allocator,mp_mulx,monty_exp_avx512",
             "--disable-asm", "--build-targets=static", "--link-method=copy",
-            "--with-build-dir=.",
+            "--with-build-dir=.", "--prefix=" + str(work / "install"),
         ], cwd=work, env=env, check=True)
 
         config = json.loads((work / "build/build_config.json").read_text())

@@ -1,19 +1,19 @@
 # Experimental arithmetic backend
 
-The optional backend embeds the pinned Botan arithmetic source subset from
-`dependencies.lock.json` and uses QCA's secure memory pool. The legacy
-arithmetic remains the default while the new implementation is evaluated.
+The default backend embeds the pinned Botan arithmetic source subset from
+`dependencies.lock.json` and uses QCA's secure memory pool. The legacy arithmetic is retained temporarily as a comparison backend
+for regression review (#61).
 
 ## Building
 
 ```sh
-cmake -S . -B build -DQCA_EXPERIMENTAL_BOTAN3=ON
+cmake -S . -B build
 cmake --build build
 ```
 
 No network access, external Botan, upstream configure.py, Git or Python is
 needed to build the embedded arithmetic. QCA source archives include all
-required sources and the upstream BSD license. The normal build allows
+required sources and the upstream BSD license, which is also installed with QCA. The normal build allows
 distribution patches; manifest hashes describe the unmodified import.
 
 ## Updating the embedded source (maintainers only)

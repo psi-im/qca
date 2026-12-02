@@ -31,9 +31,9 @@ jobs:
         run: |
           set -euo pipefail
           for backend in legacy botan3; do
-            opts=()
+            opts=(-DQCA_EXPERIMENTAL_BOTAN3=OFF)
             if [[ "$backend" == botan3 ]]; then
-              opts+=("-DQCA_EXPERIMENTAL_BOTAN3=ON")
+              opts=(-DQCA_EXPERIMENTAL_BOTAN3=ON)
             fi
             cmake -S . -B "build-$backend" -G Ninja \
               -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON \

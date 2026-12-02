@@ -251,9 +251,9 @@ jobs:
         run: |
           set -euo pipefail
           flags="-fsanitize=$SANITIZERS -fno-omit-frame-pointer -fno-sanitize-recover=all"
-          backend_opts=()
+          backend_opts=(-DQCA_EXPERIMENTAL_BOTAN3=OFF)
           if [[ "$BACKEND" == botan3 ]]; then
-            backend_opts+=("-DQCA_EXPERIMENTAL_BOTAN3=ON")
+            backend_opts=(-DQCA_EXPERIMENTAL_BOTAN3=ON)
           fi
           cmake -S . -B build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
