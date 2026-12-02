@@ -55,6 +55,7 @@ private Q_SLOTS:
     void concurrentAllocation();
     void initializerLifetime();
     void lockFailure();
+    void partialLockBudget();
 
 private:
     QCA::Initializer *m_init;
@@ -213,6 +214,20 @@ void SecureArrayUnitTest::inPlaceResize()
         QVERIFY(cleared);
     }
 
+    // Verify expansion both with free adjacent slots and with a live
+    // neighbour that must not be overwritten.
+    auto *first = static_cast<unsigned char *>(qca_secure_alloc(128));
+    auto *second = static_cast<unsigned char *>(qca_secure_alloc(128));
+    std::memset(first, 0x5a, 128);
+    std::memset(second, 0xa5, 128);
+    auto *grown = static_cast<unsigned char *>(qca_secure_realloc(first, 256));
+    const bool preserved = std::all_of(grown, grown + 128, [](unsigned char b) { return b == 0x5a; })
+        && std::all_of(grown + 128, grown + 256, [](unsigned char b) { return b == 0; })
+        && std::all_of(second, second + 128, [](unsigned char b) { return b == 0xa5; });
+    qca_secure_free(second);
+    qca_secure_free(grown);
+    QVERIFY(preserved);
+
     QCA::SecureArray a(1024, 'x');
     const char *original = a.constData();
     QVERIFY(a.resize(17));
@@ -220,6 +235,7 @@ void SecureArrayUnitTest::inPlaceResize()
     QCOMPARE(a.toByteArray(), QByteArray(17, 'x'));
     QCOMPARE(a.constData()[17], '\0');
     QVERIFY(a.resize(1024));
+    QCOMPARE(a.constData(), original);
     QCOMPARE(a.toByteArray(), QByteArray(17, 'x') + QByteArray(1007, '\0'));
 }
 
@@ -338,6 +354,62 @@ void SecureArrayUnitTest::lockFailure()
     QVERIFY(!fresh);
     QVERIFY(zeroed);
     QVERIFY(shrinkStayedLocked);
+#else
+    QSKIP("RLIMIT_MEMLOCK test requires native Linux");
+#endif
+}
+
+void SecureArrayUnitTest::partialLockBudget()
+{
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    struct rlimit original {};
+    const long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0 || page > 16384 || getrlimit(RLIMIT_MEMLOCK, &original) != 0)
+        QSKIP("Cannot set up a partial memory locking budget");
+    const auto budget = static_cast<rlim_t>(page) * 2;
+    if (original.rlim_max < budget)
+        QSKIP("Hard memory locking limit is too small");
+
+    delete m_init;
+    m_init = nullptr;
+    struct rlimit limited = original;
+    limited.rlim_cur = budget;
+    if (setrlimit(RLIMIT_MEMLOCK, &limited) != 0) {
+        m_init = new QCA::Initializer;
+        QSKIP("Cannot set partial memory locking budget");
+    }
+
+    // Confirm that the OS allows the small mapping, but refuses the full
+    // reserve. Skip rather than assuming the runner's privileges or other
+    // existing locked mappings.
+    const auto probeLock = [](std::size_t size) {
+        void *ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (ptr == MAP_FAILED)
+            return false;
+        const bool locked = mlock(ptr, size) == 0;
+        munmap(ptr, size);
+        return locked;
+    };
+    const bool partial = probeLock(static_cast<std::size_t>(budget)) && !probeLock(64 * 1024);
+    bool available = false;
+    bool during = false;
+    if (partial) {
+        m_init = new QCA::Initializer;
+        available = QCA::haveSecureMemory();
+        {
+            QCA::SecureArray small(128, 'x');
+            during = QCA::haveSecureMemory();
+        }
+        delete m_init;
+        m_init = nullptr;
+    }
+    const bool restored = setrlimit(RLIMIT_MEMLOCK, &original) == 0;
+    m_init = new QCA::Initializer;
+    QVERIFY(restored);
+    if (!partial)
+        QSKIP("Runner does not enforce the expected partial locking budget");
+    QVERIFY(available);
+    QVERIFY(during);
 #else
     QSKIP("RLIMIT_MEMLOCK test requires native Linux");
 #endif

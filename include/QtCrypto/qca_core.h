@@ -119,7 +119,8 @@ typedef QList<Provider *> ProviderList;
 
    QCA allocates anonymous memory and attempts to lock its pages in RAM.
    If locking fails, the memory is still wiped on release, but it may be
-   paged out. The modes control whether to drop elevated privileges after
+   paged out. If the requested reserve cannot be locked, QCA attempts to
+   reserve a smaller locked pool. The modes control whether to drop elevated privileges after
    reserving memory; none guarantees that all future allocations are locked.
    See haveSecureMemory() for the current state of the pool.
 

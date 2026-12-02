@@ -133,6 +133,23 @@ struct Region {
         return nullptr;
     }
 
+    bool extend(unsigned char *p, std::size_t units)
+    {
+        if (retired)
+            return false;
+        const std::size_t start = std::size_t(p - data) / Unit;
+        if (units > used.size() - start)
+            return false;
+        const auto begin = used.begin() + start;
+        const auto end = begin + units;
+        if (std::any_of(begin, end, [](unsigned char value) { return value != 0; }))
+            return false;
+        std::fill(begin, end, 1);
+        while (firstFree < used.size() && used[firstFree])
+            ++firstFree;
+        return true;
+    }
+
     void release(unsigned char *p, std::size_t units)
     {
         if (!dedicated) {
@@ -185,9 +202,29 @@ void secureMemoryInit(int preallocKiB)
     if (kb > std::numeric_limits<std::size_t>::max() / 1024)
         throw std::bad_alloc();
     p.regions.emplace_back(kb * 1024, false, true);
-    auto &r = p.regions.back();
-    r.reserve = true;
-    p.lockedReserve = r.locked;
+    auto reserve = std::prev(p.regions.end());
+    // A smaller locked reserve is preferable to a larger pageable one,
+    // especially before dropping privileges. Keep the original mapping
+    // only if no smaller reserve can be locked.
+    const auto page = pageSize();
+    if (!reserve->locked) {
+        for (auto pages = reserve->size / page / 2; pages != 0; pages /= 2) {
+            try {
+                p.regions.emplace_back(pages * page, false, true);
+            } catch (const std::bad_alloc &) {
+                continue;
+            }
+            auto smaller = std::prev(p.regions.end());
+            if (smaller->locked) {
+                p.regions.erase(reserve);
+                reserve = smaller;
+                break;
+            }
+            p.regions.erase(smaller);
+        }
+    }
+    reserve->reserve = true;
+    p.lockedReserve = reserve->locked;
     p.active = true;
 }
 
@@ -286,12 +323,17 @@ bool secureResizeInPlace(void *ptr, std::size_t bytes)
     auto *header = static_cast<Header *>(ptr) - 1;
     auto *region = header->region;
     const auto oldTotal = allocationBytes(header->bytes);
-    // Dedicated mappings retain their capacity until release. Slab slots
-    // returned on shrink must not be touched again by this allocation.
-    if (total > (region->dedicated ? region->size : oldTotal))
-        return false;
-
     auto *slot = reinterpret_cast<unsigned char *>(header);
+    // Dedicated mappings retain their capacity until release. Slab
+    // allocations may grow only into adjacent, currently unused slots.
+    if (total > oldTotal) {
+        if (region->dedicated) {
+            if (total > region->size)
+                return false;
+        } else if (!region->extend(slot + oldTotal, (total - oldTotal) / Unit)) {
+            return false;
+        }
+    }
     if (bytes < header->bytes)
         secureWipe(slot + sizeof(Header) + bytes, oldTotal - sizeof(Header) - bytes);
     if (total < oldTotal)
