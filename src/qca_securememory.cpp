@@ -12,6 +12,7 @@
 #include <list>
 #include <mutex>
 #include <new>
+#include <unordered_map>
 #include <vector>
 
 #ifdef Q_OS_WIN
@@ -160,23 +161,28 @@ struct Region {
     }
 };
 
-struct alignas(std::max_align_t) Header {
-    Region *region;
-    std::size_t bytes;
-};
-
 std::size_t allocationBytes(std::size_t bytes)
 {
-    bytes = std::max<std::size_t>(1, bytes);
-    if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Header))
+    const auto total = roundUp(std::max<std::size_t>(1, bytes), Unit);
+    if (total > std::size_t(std::numeric_limits<std::ptrdiff_t>::max()))
         throw std::bad_alloc();
-    return roundUp(sizeof(Header) + bytes, Unit);
+    return total;
 }
+
+using Regions = std::list<Region>;
+
+struct Allocation {
+    Regions::iterator region;
+    std::size_t bytes;
+};
 
 class Pool {
 public:
     std::mutex mutex;
-    std::list<Region> regions;
+    Regions regions;
+    // Keep allocator control data outside caller-accessible mappings.
+    // The table contains addresses and lengths, never secret payloads.
+    std::unordered_map<const void *, Allocation> allocations;
     bool active = false;
     bool lockedReserve = false;
     std::size_t unlockedLive = 0;
@@ -258,19 +264,19 @@ void *secureAllocate(std::size_t bytes)
     const auto units = total / Unit;
     auto &p = pool();
     std::lock_guard<std::mutex> guard(p.mutex);
-    Region *region = nullptr;
+    auto region = p.regions.end();
     unsigned char *slot = nullptr;
     // Prefer existing locked storage, then try new locked pages before
     // using an existing pageable region. Never relabel previously pageable
     // memory as secure: locking it cannot undo earlier exposure to swap.
-    for (auto &r : p.regions) {
-        if (r.locked && (slot = r.take(units))) {
-            region = &r;
+    for (auto it = p.regions.begin(); it != p.regions.end(); ++it) {
+        if (it->locked && (slot = it->take(units))) {
+            region = it;
             break;
         }
     }
 
-    if (!region) {
+    if (region == p.regions.end()) {
         const bool direct = total > Slab / 2 || !p.active;
         p.regions.emplace_back(direct ? total : Slab, direct, p.active);
         auto candidate = std::prev(p.regions.end());
@@ -293,26 +299,40 @@ void *secureAllocate(std::size_t bytes)
         }
 
         if (!candidate->locked) {
-            for (auto &r : p.regions) {
-                if (&r != &*candidate && !r.locked && (slot = r.take(units))) {
-                    region = &r;
+            for (auto it = p.regions.begin(); it != p.regions.end(); ++it) {
+                if (it != candidate && !it->locked && (slot = it->take(units))) {
+                    region = it;
                     break;
                 }
             }
         }
 
-        if (region) {
+        if (region != p.regions.end()) {
             p.regions.erase(candidate);
         } else {
-            region = &*candidate;
+            region = candidate;
             slot = region->dedicated ? region->data : region->take(units);
         }
     }
+    if (!slot)
+        qFatal("QCA: secure memory pool invariant violated");
+
+    try {
+        if (!p.allocations.emplace(slot, Allocation { region, bytes }).second)
+            qFatal("QCA: duplicate secure memory allocation");
+    } catch (...) {
+        // Insertion can allocate ordinary heap memory. Roll back the
+        // reserved slots (no payload has been exposed to the caller).
+        region->release(slot, units);
+        if (region->live == 0 && !region->reserve)
+            p.regions.erase(region);
+        throw;
+    }
+
     ++region->live;
     if (!region->locked)
         ++p.unlockedLive;
-    auto *header = new (slot) Header { region, bytes };
-    return header + 1;
+    return slot;
 }
 
 bool secureResizeInPlace(void *ptr, std::size_t bytes)
@@ -320,10 +340,13 @@ bool secureResizeInPlace(void *ptr, std::size_t bytes)
     const auto total = allocationBytes(bytes);
     auto &p = pool();
     std::lock_guard<std::mutex> guard(p.mutex);
-    auto *header = static_cast<Header *>(ptr) - 1;
-    auto *region = header->region;
-    const auto oldTotal = allocationBytes(header->bytes);
-    auto *slot = reinterpret_cast<unsigned char *>(header);
+    auto it = p.allocations.find(ptr);
+    if (it == p.allocations.end())
+        qFatal("QCA: invalid secure memory allocation");
+    auto &allocation = it->second;
+    const auto region = allocation.region;
+    const auto oldTotal = allocationBytes(allocation.bytes);
+    auto *slot = static_cast<unsigned char *>(ptr);
     // Dedicated mappings retain their capacity until release. Slab
     // allocations may grow only into adjacent, currently unused slots.
     if (total > oldTotal) {
@@ -334,17 +357,24 @@ bool secureResizeInPlace(void *ptr, std::size_t bytes)
             return false;
         }
     }
-    if (bytes < header->bytes)
-        secureWipe(slot + sizeof(Header) + bytes, oldTotal - sizeof(Header) - bytes);
+    if (bytes < allocation.bytes)
+        secureWipe(slot + bytes, oldTotal - bytes);
     if (total < oldTotal)
         region->release(slot + total, (oldTotal - total) / Unit);
-    header->bytes = bytes;
+    allocation.bytes = bytes;
     return true;
 }
 
 std::size_t secureAllocationSize(const void *p) noexcept
 {
-    return p ? (static_cast<const Header *>(p) - 1)->bytes : 0;
+    if (!p)
+        return 0;
+    auto &state = pool();
+    std::lock_guard<std::mutex> guard(state.mutex);
+    const auto it = state.allocations.find(p);
+    if (it == state.allocations.end())
+        qFatal("QCA: invalid secure memory allocation");
+    return it->second.bytes;
 }
 
 void secureFree(void *ptr) noexcept
@@ -353,22 +383,19 @@ void secureFree(void *ptr) noexcept
         return;
     auto &p = pool();
     std::lock_guard<std::mutex> guard(p.mutex);
-    auto *header = static_cast<Header *>(ptr) - 1;
-    auto *region = header->region;
-    const auto total = allocationBytes(header->bytes);
-    auto *slot = reinterpret_cast<unsigned char *>(header);
+    const auto it = p.allocations.find(ptr);
+    if (it == p.allocations.end())
+        qFatal("QCA: invalid secure memory allocation");
+    const auto region = it->second.region;
+    const auto total = allocationBytes(it->second.bytes);
+    auto *slot = static_cast<unsigned char *>(ptr);
     secureWipe(slot, total);
     region->release(slot, total / Unit);
+    p.allocations.erase(it);
     if (!region->locked)
         --p.unlockedLive;
-    if (--region->live == 0 && !region->reserve) {
-        for (auto it = p.regions.begin(); it != p.regions.end(); ++it) {
-            if (&*it == region) {
-                p.regions.erase(it);
-                break;
-            }
-        }
-    }
+    if (--region->live == 0 && !region->reserve)
+        p.regions.erase(region);
 }
 
 } // namespace QCA

@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstring>
+#include <random>
 #include <thread>
 #include <vector>
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
@@ -52,6 +53,7 @@ private Q_SLOTS:
     void testAll();
     void rawAllocation();
     void inPlaceResize();
+    void fragmentedAllocations();
     void concurrentAllocation();
     void initializerLifetime();
     void lockFailure();
@@ -237,6 +239,46 @@ void SecureArrayUnitTest::inPlaceResize()
     QVERIFY(a.resize(1024));
     QCOMPARE(a.constData(), original);
     QCOMPARE(a.toByteArray(), QByteArray(17, 'x') + QByteArray(1007, '\0'));
+}
+
+void SecureArrayUnitTest::fragmentedAllocations()
+{
+    struct Block {
+        unsigned char *data = nullptr;
+        int size = 0;
+        unsigned char value = 0;
+        ~Block() { qca_secure_free(data); }
+    };
+    Block blocks[32];
+    std::mt19937 random(0x514341);
+    for (int step = 0; step < 1500; ++step) {
+        auto &block = blocks[random() % 32];
+        const int size = static_cast<int>(random() % 4097);
+        if (block.data && random() % 4 == 0) {
+            qca_secure_free(block.data);
+            block.data = nullptr;
+            block.size = 0;
+        } else {
+            const int preserved = std::min(block.size, size);
+            block.data = static_cast<unsigned char *>(qca_secure_realloc(block.data, size));
+            QVERIFY(block.data);
+            QCOMPARE(reinterpret_cast<quintptr>(block.data) % alignof(std::max_align_t), quintptr(0));
+            QVERIFY(std::all_of(block.data, block.data + preserved,
+                                [&block](unsigned char b) { return b == block.value; }));
+            QVERIFY(std::all_of(block.data + preserved, block.data + size,
+                                [](unsigned char b) { return b == 0; }));
+            block.size = size;
+            block.value = static_cast<unsigned char>(1 + random() % 255);
+            std::memset(block.data, block.value, block.size);
+        }
+
+        // A resize or free must never damage another live allocation.
+        for (const auto &other : blocks) {
+            if (other.data)
+                QVERIFY(std::all_of(other.data, other.data + other.size,
+                                    [&other](unsigned char b) { return b == other.value; }));
+        }
+    }
 }
 
 void SecureArrayUnitTest::concurrentAllocation()
