@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <limits>
+#include <iterator>
 #include <list>
 #include <mutex>
 #include <new>
@@ -149,9 +150,10 @@ struct alignas(std::max_align_t) Header {
 
 std::size_t allocationBytes(std::size_t bytes)
 {
+    bytes = std::max<std::size_t>(1, bytes);
     if (bytes > std::numeric_limits<std::size_t>::max() - sizeof(Header))
         throw std::bad_alloc();
-    return roundUp(sizeof(Header) + std::max<std::size_t>(1, bytes), Unit);
+    return roundUp(sizeof(Header) + bytes, Unit);
 }
 
 class Pool {
@@ -221,25 +223,48 @@ void *secureAllocate(std::size_t bytes)
     std::lock_guard<std::mutex> guard(p.mutex);
     Region *region = nullptr;
     unsigned char *slot = nullptr;
-    // Prefer locked regions. An unlocked reserve is useful when locking is
-    // unavailable, but never claim that such storage is protected from swap.
-    for (bool locked : { true, false }) {
-        for (auto &r : p.regions) {
-            if (r.locked != locked)
-                continue;
-            if ((slot = r.take(units))) {
-                region = &r;
-                break;
-            }
-        }
-        if (region)
+    // Prefer existing locked storage, then try new locked pages before
+    // using an existing pageable region. Never relabel previously pageable
+    // memory as secure: locking it cannot undo earlier exposure to swap.
+    for (auto &r : p.regions) {
+        if (r.locked && (slot = r.take(units))) {
+            region = &r;
             break;
+        }
     }
+
     if (!region) {
         const bool direct = total > Slab / 2 || !p.active;
         p.regions.emplace_back(direct ? total : Slab, direct, p.active);
-        region = &p.regions.back();
-        slot = direct ? region->data : region->take(units);
+        auto candidate = std::prev(p.regions.end());
+        // If locking a slab exceeded the OS budget, a smaller dedicated
+        // mapping may still fit.
+        if (p.active && !candidate->locked && !direct && roundUp(total, pageSize()) < candidate->size) {
+            p.regions.emplace_back(total, true, true);
+            auto smaller = std::prev(p.regions.end());
+            if (smaller->locked) {
+                p.regions.erase(candidate);
+                candidate = smaller;
+            } else {
+                p.regions.erase(smaller);
+            }
+        }
+
+        if (!candidate->locked) {
+            for (auto &r : p.regions) {
+                if (&r != &*candidate && !r.locked && (slot = r.take(units))) {
+                    region = &r;
+                    break;
+                }
+            }
+        }
+
+        if (region) {
+            p.regions.erase(candidate);
+        } else {
+            region = &*candidate;
+            slot = region->dedicated ? region->data : region->take(units);
+        }
     }
     ++region->live;
     if (!region->locked)

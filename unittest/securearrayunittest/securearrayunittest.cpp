@@ -30,6 +30,12 @@
 #include <cstring>
 #include <thread>
 #include <vector>
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -46,6 +52,7 @@ private Q_SLOTS:
     void rawAllocation();
     void concurrentAllocation();
     void initializerLifetime();
+    void lockFailure();
 
 private:
     QCA::Initializer *m_init;
@@ -232,6 +239,64 @@ void SecureArrayUnitTest::initializerLifetime()
     n += QCA::BigInteger(1);
     QCOMPARE(n.toString(), QStringLiteral("123456789012345678901234567891"));
     qca_secure_free(p);
+}
+
+void SecureArrayUnitTest::lockFailure()
+{
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    struct rlimit original {};
+    if (getrlimit(RLIMIT_MEMLOCK, &original) != 0)
+        QSKIP("Cannot read memory locking limit");
+
+    // Lower only the soft limit and restore it before any assertion/skip.
+    // Existing locked pages remain locked; a fresh mapping must fail mlock
+    // unless the process has CAP_IPC_LOCK.
+    const bool initiallyLocked = QCA::haveSecureMemory();
+    struct rlimit limited = original;
+    limited.rlim_cur = 0;
+    if (setrlimit(RLIMIT_MEMLOCK, &limited) != 0)
+        QSKIP("Cannot lower memory locking limit");
+
+    const long pageSize = sysconf(_SC_PAGESIZE);
+    const auto page = static_cast<std::size_t>(pageSize > 0 ? pageSize : 4096);
+    void *probe = mmap(nullptr, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool denied = false;
+    if (probe != MAP_FAILED) {
+        denied = mlock(probe, page) != 0;
+        munmap(probe, page);
+    }
+    bool during = true;
+    bool after = false;
+    bool fresh = true;
+    bool zeroed = false;
+    if (denied) {
+        // Exceed the preallocated slab, forcing an additional mapping.
+        {
+            QCA::SecureArray large(256 * 1024);
+            during = QCA::haveSecureMemory();
+            zeroed = large[0] == 0 && large[large.size() - 1] == 0;
+            large.fill('x');
+        }
+        after = QCA::haveSecureMemory();
+        delete m_init;
+        m_init = new QCA::Initializer;
+        fresh = QCA::haveSecureMemory();
+        delete m_init;
+        m_init = nullptr;
+    }
+    const bool restored = setrlimit(RLIMIT_MEMLOCK, &original) == 0;
+    if (!m_init)
+        m_init = new QCA::Initializer;
+    QVERIFY(restored);
+    if (!denied)
+        QSKIP("The runner can lock memory despite the zero soft limit");
+    QVERIFY(!during);
+    QCOMPARE(after, initiallyLocked);
+    QVERIFY(!fresh);
+    QVERIFY(zeroed);
+#else
+    QSKIP("RLIMIT_MEMLOCK test requires native Linux");
+#endif
 }
 
 QTEST_MAIN(SecureArrayUnitTest)

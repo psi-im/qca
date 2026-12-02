@@ -117,10 +117,11 @@ typedef QList<Provider *> ProviderList;
    restrict the amount of memory that can be pinned by user
    applications, to prevent a denial-of-service attack.
 
-   QCA supports two approaches to getting memory - the mlock
-   method, which generally requires root (administrator) level
-   privileges, and the mmap method which is not as secure, but
-   which should be able to be used by any process.
+   QCA allocates anonymous memory and attempts to lock its pages in RAM.
+   If locking fails, the memory is still wiped on release, but it may be
+   paged out. The modes control whether to drop elevated privileges after
+   reserving memory; none guarantees that all future allocations are locked.
+   See haveSecureMemory() for the current state of the pool.
 
    \sa Initializer
 */
@@ -170,7 +171,8 @@ QCA_EXPORT void deinit();
 
 /**
    Test if the preallocated secure memory is locked and no live secure
-   allocations have fallen back to unlocked memory.
+   allocations use unlocked memory. This is a snapshot of the current pool,
+   not a guarantee about previous or future allocations.
 
    Secure allocations are always wiped on release, but may be pageable
    if the operating system refuses to lock additional memory.
