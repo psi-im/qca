@@ -1,0 +1,69 @@
+name: Botan 3 arithmetic experiment
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'unittest/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/botan3-experiment.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ qt6-base-dev python3
+      - name: Fetch exact upstream arithmetic source
+        run: |
+          git clone --depth 1 --branch 3.14.1 https://github.com/randombit/botan.git "$RUNNER_TEMP/botan"
+          test "$(git -C "$RUNNER_TEMP/botan" rev-parse HEAD)" = 01af88c039fcfaedc418b1af4d6d3a139674e591
+      - name: Build and compare on the same runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for backend in legacy botan3; do
+            opts=()
+            if [[ "$backend" == botan3 ]]; then
+              opts+=("-DQCA_EXPERIMENTAL_BOTAN3=ON" "-DQCA_BOTAN3_SOURCE_DIR=$RUNNER_TEMP/botan")
+            fi
+            cmake -S . -B "build-$backend" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON \
+              -DBUILD_PLUGINS=none -DBUILD_OSSL_STATIC_PROVIDER=OFF \
+              -DBUILD_TOOLS=OFF -DBUILD_TESTS=ON "${opts[@]}"
+            cmake --build "build-$backend" --parallel 2 --target bigintunittest bigintmodunittest securearrayunittest
+            ctest --test-dir "build-$backend" -R '^(BigInteger|BigIntegerModularArithmetic|SecureArray)$' \
+              --output-on-failure --no-tests=error
+            core=$(find "build-$backend" -type f -name 'libqca*.so*' -print -quit)
+            test -n "$core"
+            echo "$backend library: $(stat -c %s "$core") bytes"
+            size "$core"
+            ldd "$core" | tee "$backend-ldd.txt"
+            ! grep -Ei 'lib(botan|ssl|crypto)\\.so' "$backend-ldd.txt"
+            nm -D --defined-only "$core" | c++filt > "$backend-symbols.txt"
+            ! grep -E '(QcaEmbeddedBotan|Botan::)' "$backend-symbols.txt"
+            bench=$(find "build-$backend" -type f -name bigintmodunittest -print -quit)
+            QCA_BIGINT_BENCHMARK=1 "$bench" benchmarkPower benchmarkInverse -iterations 5 \
+              | tee "$backend-benchmark.txt"
+          done
+      - name: Preserve comparative measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: botan3-comparison
+          path: |
+            *-benchmark.txt
+            *-ldd.txt
+            *-symbols.txt
+            build-botan3/src/botan3-config/build/build_config.json

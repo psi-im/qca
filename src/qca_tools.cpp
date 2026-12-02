@@ -24,7 +24,9 @@
 #include "qdebug.h"
 
 #include "qca_securememory_p.h"
+#ifndef QCA_EXPERIMENTAL_BOTAN3
 #include "botantools/botantools.h"
+#endif
 
 #include <cstdlib>
 #include <cstring>
@@ -517,6 +519,7 @@ const SecureArray operator+(const SecureArray &a, const SecureArray &b)
 //----------------------------------------------------------------------------
 // BigInteger
 //----------------------------------------------------------------------------
+#ifndef QCA_EXPERIMENTAL_BOTAN3
 static void negate_binary(char *a, int size)
 {
     // negate = two's compliment + 1
@@ -760,5 +763,7 @@ bool BigInteger::fromString(const QString &s)
         d->n.set_sign(Botan::BigInt::Positive);
     return true;
 }
+
+#endif // QCA_EXPERIMENTAL_BOTAN3
 
 }
