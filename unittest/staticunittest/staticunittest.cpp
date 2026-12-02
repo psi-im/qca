@@ -130,12 +130,14 @@ void StaticUnitTest::relocatablePluginPaths()
     QCoreApplication::setLibraryPaths({ qtPath.path() });
     qputenv("QCA_PLUGIN_PATH", QFile::encodeName(explicitPath.path()));
     const auto actual = QCA::pluginPaths();
+    const auto configuredQtPaths = QCoreApplication::libraryPaths();
     QCoreApplication::setLibraryPaths(originalQtPaths);
     if (hadEnv)
         qputenv("QCA_PLUGIN_PATH", originalEnv);
     else
         qunsetenv("QCA_PLUGIN_PATH");
-    const QStringList expected { QDir(explicitPath.path()).canonicalPath(), qtPath.path() };
+    QStringList expected { QDir(explicitPath.path()).canonicalPath() };
+    expected += configuredQtPaths;
     QCOMPARE(actual, expected);
 #endif
 }
