@@ -485,6 +485,10 @@ if(DOXYGEN_FOUND)
 endif()
 
 include(CMakePackageConfigHelpers)
+set(QCA_CONFIG_NEEDS_THREADS OFF)
+if(QCA_EXPERIMENTAL_BOTAN3 AND NOT BUILD_SHARED_LIBS AND NOT WIN32)
+  set(QCA_CONFIG_NEEDS_THREADS ON)
+endif()
 configure_package_config_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/QcaConfig.cmake.in"
   "${CMAKE_CURRENT_BINARY_DIR}/lib/cmake/${QCA_CONFIG_NAME_BASE}/${QCA_CONFIG_NAME_BASE}Config.cmake"
