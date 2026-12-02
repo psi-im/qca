@@ -56,18 +56,18 @@ std::size_t pageSize()
 
 struct Region {
     const std::size_t size;
-    const bool dedicated;
     std::vector<unsigned char> used;
     unsigned char *data = nullptr;
+    std::size_t live = 0;
+    std::size_t firstFree = 0;
+    const bool dedicated;
     bool locked = false;
     bool reserve = false;
     bool retired = false;
-    std::size_t live = 0;
-    std::size_t firstFree = 0;
 
     Region(std::size_t bytes, bool direct, bool lock)
-        : size(roundUp(bytes, pageSize())), dedicated(direct),
-          used(direct ? 0 : size / Unit, 0)
+        : size(roundUp(bytes, pageSize())), used(direct ? 0 : size / Unit, 0),
+          dedicated(direct)
     {
 #ifdef Q_OS_WIN
         data = static_cast<unsigned char *>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
