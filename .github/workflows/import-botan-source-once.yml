@@ -1,0 +1,77 @@
+name: Import portable Botan source once
+
+on:
+  push:
+    branches:
+      - maintenance/botan3-vendor-import
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  import-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: experiment/botan3-vendored
+          fetch-depth: 0
+      - name: Verify frozen source and prepare developer tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = fb64d4dff9d8dd9417d1c0ef5da8e0f82fe19405
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ qt6-base-dev python3
+      - name: Import exact upstream subset and verify reproducibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          git -c core.autocrlf=false clone --depth 1 --branch 3.14.1 https://github.com/randombit/botan.git "$RUNNER_TEMP/botan"
+          test "$(git -C "$RUNNER_TEMP/botan" rev-parse HEAD)" = 01af88c039fcfaedc418b1af4d6d3a139674e591
+          python3 src/botan3/vendor.py --source "$RUNNER_TEMP/botan"
+          python3 src/botan3/vendor.py --source "$RUNNER_TEMP/botan" --check
+          git add src/botan3/upstream
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Vendor the verified portable Botan 3.14.1 arithmetic sources'
+          git show --stat --oneline HEAD
+      - name: Build exported candidate without network or upstream checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/offline-qca"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/offline-qca"
+          git describe --tags --abbrev=0 --match 'v[0-9]*' > "$RUNNER_TEMP/offline-qca/.version"
+          rm -rf "$RUNNER_TEMP/botan"
+          sudo unshare --net -- sudo -u "$(id -un)" bash -s -- "$RUNNER_TEMP/offline-qca" <<'EOF'
+          set -euo pipefail
+          cd "$1"
+          test ! -e .git
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS=none -DBUILD_OSSL_STATIC_PROVIDER=OFF \
+            -DBUILD_TESTS=ON -DBUILD_TOOLS=OFF -DQCA_EXPERIMENTAL_BOTAN3=ON \
+            -DCMAKE_DISABLE_FIND_PACKAGE_Git=TRUE -DCMAKE_DISABLE_FIND_PACKAGE_Python3=TRUE
+          cmake --build build --parallel 2 --target bigintunittest bigintmodunittest securearrayunittest
+          ctest --test-dir build -R '^(BigInteger|BigIntegerModularArithmetic|SecureArray)$' --output-on-failure --no-tests=error
+          EOF
+      - name: Publish verified candidate branch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/experiment/botan3-vendored | cut -f1)" = fb64d4dff9d8dd9417d1c0ef5da8e0f82fe19405
+          git push origin HEAD:refs/heads/experiment/botan3-vendored
+          git rev-parse HEAD
+      - name: Integrate verified vendored sources into PR 60
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/experiment/botan3-arithmetic | cut -f1)" = fdcaab957da5493e28fd13b09a9fda95c95faab6
+          git push origin HEAD:refs/heads/experiment/botan3-arithmetic
+          gh workflow run ci.yml --ref experiment/botan3-arithmetic
+          # This experiment workflow is not on master yet; a workflow dispatch
+          # may be unavailable until GitHub registers the workflow on master.
+          # The PR can also be tested by a connector-authenticated push.
+          gh workflow run botan3-experiment.yml --ref experiment/botan3-arithmetic || echo 'Experiment workflow dispatch unavailable; trigger PR CI via connector'
