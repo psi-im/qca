@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -52,15 +53,21 @@ def main():
     # compiler version also allows configuration for cross-compiled targets.
     with tempfile.TemporaryDirectory(prefix="qca-botan-") as temp:
         work = Path(temp)
+        # CMake has already identified the target and compiler. Botan's own
+        # probes would use the host architecture without CMake's target flags
+        # (notably the Android NDK's clang++). This is source selection only.
+        env = os.environ.copy()
+        for key in ('CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS'):
+            env.pop(key, None)
         subprocess.run([
             sys.executable, str(source / "configure.py"),
             "--os=" + args.os, "--cpu=" + args.cpu, "--cc=" + args.cc,
-            "--cc-min-version=" + args.cc_version,
+            "--cc-min-version=" + args.cc_version, "--disable-cc-tests",
             "--minimized-build", "--enable-modules=bigint,numbertheory",
             "--disable-modules=locking_allocator,mp_mulx,monty_exp_avx512",
             "--disable-asm", "--build-targets=static", "--link-method=copy",
             "--with-build-dir=.",
-        ], cwd=work, check=True)
+        ], cwd=work, env=env, check=True)
 
         config = json.loads((work / "build/build_config.json").read_text())
         stage = work / "snapshot"
