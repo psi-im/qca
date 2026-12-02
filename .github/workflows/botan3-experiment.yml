@@ -68,6 +68,11 @@ jobs:
             bench=$(find "build-$backend" -type f -name bigintmodunittest -print -quit)
             QCA_BIGINT_BENCHMARK=1 "$bench" benchmarkPower benchmarkInverse -iterations 100 -median 3 \
               | tee "$backend-benchmark.txt"
+            QCA_BIGINT_BENCHMARK=1 "$bench" benchmarkModular -iterations 10 -median 3 \
+              | tee "$backend-modular-benchmark.txt"
+            basic=$(find "build-$backend" -type f -name bigintunittest -print -quit)
+            QT_QPA_PLATFORM=offscreen QCA_BIGINT_BENCHMARK=1 "$basic" benchmarkArithmetic -minimumtotal 100 -median 3 \
+              | tee "$backend-arithmetic-benchmark.txt"
           done
       - name: Preserve comparative measurements
         if: always()
