@@ -240,13 +240,18 @@ void *secureAllocate(std::size_t bytes)
         // If locking a slab exceeded the OS budget, a smaller dedicated
         // mapping may still fit.
         if (p.active && !candidate->locked && !direct && roundUp(total, pageSize()) < candidate->size) {
-            p.regions.emplace_back(total, true, true);
-            auto smaller = std::prev(p.regions.end());
-            if (smaller->locked) {
-                p.regions.erase(candidate);
-                candidate = smaller;
-            } else {
-                p.regions.erase(smaller);
+            // The smaller mapping is an optional improvement. Keep the
+            // usable candidate if the additional allocation itself fails.
+            try {
+                p.regions.emplace_back(total, true, true);
+                auto smaller = std::prev(p.regions.end());
+                if (smaller->locked) {
+                    p.regions.erase(candidate);
+                    candidate = smaller;
+                } else {
+                    p.regions.erase(smaller);
+                }
+            } catch (const std::bad_alloc &) {
             }
         }
 
@@ -271,6 +276,28 @@ void *secureAllocate(std::size_t bytes)
         ++p.unlockedLive;
     auto *header = new (slot) Header { region, bytes };
     return header + 1;
+}
+
+bool secureResizeInPlace(void *ptr, std::size_t bytes)
+{
+    const auto total = allocationBytes(bytes);
+    auto &p = pool();
+    std::lock_guard<std::mutex> guard(p.mutex);
+    auto *header = static_cast<Header *>(ptr) - 1;
+    auto *region = header->region;
+    const auto oldTotal = allocationBytes(header->bytes);
+    // Dedicated mappings retain their capacity until release. Slab slots
+    // returned on shrink must not be touched again by this allocation.
+    if (total > (region->dedicated ? region->size : oldTotal))
+        return false;
+
+    auto *slot = reinterpret_cast<unsigned char *>(header);
+    if (bytes < header->bytes)
+        secureWipe(slot + sizeof(Header) + bytes, oldTotal - sizeof(Header) - bytes);
+    if (total < oldTotal)
+        region->release(slot + total, (oldTotal - total) / Unit);
+    header->bytes = bytes;
+    return true;
 }
 
 std::size_t secureAllocationSize(const void *p) noexcept

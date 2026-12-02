@@ -25,6 +25,7 @@
 
 #include <QTest>
 #include <QtCrypto>
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstring>
@@ -50,6 +51,7 @@ private Q_SLOTS:
     void cleanupTestCase();
     void testAll();
     void rawAllocation();
+    void inPlaceResize();
     void concurrentAllocation();
     void initializerLifetime();
     void lockFailure();
@@ -194,6 +196,33 @@ void SecureArrayUnitTest::rawAllocation()
     QCOMPARE(a.constData()[a.size()], '\0');
 }
 
+void SecureArrayUnitTest::inPlaceResize()
+{
+    // A shrink must not need new pages, even for a dedicated mapping.
+    for (const int size : { 1024, 128 * 1024 }) {
+        auto *p = static_cast<unsigned char *>(qca_secure_alloc(size));
+        std::memset(p, 0xa5, size);
+        auto *resized = static_cast<unsigned char *>(qca_secure_realloc(p, 17));
+        const bool same = resized == p;
+        const bool prefix = resized[0] == 0xa5 && resized[16] == 0xa5;
+        resized = static_cast<unsigned char *>(qca_secure_realloc(resized, size));
+        const bool cleared = std::all_of(resized + 17, resized + size, [](unsigned char b) { return b == 0; });
+        qca_secure_free(resized);
+        QVERIFY(same);
+        QVERIFY(prefix);
+        QVERIFY(cleared);
+    }
+
+    QCA::SecureArray a(1024, 'x');
+    const char *original = a.constData();
+    QVERIFY(a.resize(17));
+    QCOMPARE(a.constData(), original);
+    QCOMPARE(a.toByteArray(), QByteArray(17, 'x'));
+    QCOMPARE(a.constData()[17], '\0');
+    QVERIFY(a.resize(1024));
+    QCOMPARE(a.toByteArray(), QByteArray(17, 'x') + QByteArray(1007, '\0'));
+}
+
 void SecureArrayUnitTest::concurrentAllocation()
 {
     std::atomic<bool> ok { true };
@@ -269,7 +298,21 @@ void SecureArrayUnitTest::lockFailure()
     bool after = false;
     bool fresh = true;
     bool zeroed = false;
+    bool shrinkStayedLocked = true;
     if (denied) {
+        // Nearly fill the 64 KiB reserve with two allocations. Shrinking
+        // either must not request a new page under the zero soft limit.
+        {
+            QCA::SecureArray first(32736, 'a');
+            QCA::SecureArray second(32736, 'b');
+            const bool before = QCA::haveSecureMemory();
+            const char *address = first.constData();
+            const bool resized = first.resize(16368);
+            shrinkStayedLocked = resized && first.constData() == address
+                && QCA::haveSecureMemory() == before
+                && first.constData()[16368] == '\0'
+                && second.constData()[32735] == 'b';
+        }
         // Exceed the preallocated slab, forcing an additional mapping.
         {
             QCA::SecureArray large(256 * 1024);
@@ -294,6 +337,7 @@ void SecureArrayUnitTest::lockFailure()
     QCOMPARE(after, initiallyLocked);
     QVERIFY(!fresh);
     QVERIFY(zeroed);
+    QVERIFY(shrinkStayedLocked);
 #else
     QSKIP("RLIMIT_MEMLOCK test requires native Linux");
 #endif

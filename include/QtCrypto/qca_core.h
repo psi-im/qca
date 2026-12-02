@@ -123,6 +123,11 @@ typedef QList<Provider *> ProviderList;
    reserving memory; none guarantees that all future allocations are locked.
    See haveSecureMemory() for the current state of the pool.
 
+   Page locking is not inherited across fork() on POSIX. Like other QCA
+   and Qt APIs, secure memory APIs must not be used in a forked child
+   before exec(). Core dump exclusion is platform-dependent and best effort;
+   memory locking alone does not exclude memory from process dumps.
+
    \sa Initializer
 */
 enum MemoryMode

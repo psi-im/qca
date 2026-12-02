@@ -52,6 +52,8 @@ void *qca_secure_realloc(void *p, int bytes)
         return nullptr;
     if (!p)
         return qca_secure_alloc(bytes);
+    if (QCA::secureResizeInPlace(p, std::size_t(bytes)))
+        return p;
     void *replacement = qca_secure_alloc(bytes);
     std::memcpy(replacement, p, qMin(QCA::secureAllocationSize(p), std::size_t(bytes)));
     qca_secure_free(p);
@@ -111,6 +113,11 @@ static bool ai_resize(alloc_info *ai, int new_size)
         return false;
     if (new_size == ai->size)
         return true;
+    if (ai->sec && new_size > 0 && ai->data && secureResizeInPlace(ai->data, std::size_t(new_size) + 1)) {
+        ai->size = new_size;
+        ai->data[new_size] = '\0';
+        return true;
+    }
     if (!ai->sec && new_size > 0 && ai->qbuf) {
         ai->qbuf->resize(new_size);
         ai->data = ai->qbuf->data();
