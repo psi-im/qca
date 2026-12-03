@@ -11,7 +11,7 @@ revision=$3
 output=$(realpath -m "$4")
 root=$(git rev-parse --show-toplevel)
 packaging=$(cd "$(dirname "$0")" && pwd)
-version=$(git -C "$root" describe --tags --abbrev=0 --match 'v[0-9]*' "$ref")
+version=$(git -C "$root" describe --exact-match --tags --match 'v[0-9]*' "$ref")
 version=${version#v}
 [[ "$version" =~ ^3\.[0-9]+\.[0-9]+$ ]]
 [[ "$distribution" =~ ^[a-z][a-z0-9-]*$ ]]

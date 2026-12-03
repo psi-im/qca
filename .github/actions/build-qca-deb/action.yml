@@ -38,6 +38,7 @@ runs:
       # Keep the existing release asset versions. Source uploads use quilt
       # revisions, while binary-only SDK builds retain the upstream version.
       printf 'qca3 (%s) unstable; urgency=medium\n\n  * Build QCA3 SDK.\n\n -- QCA3 maintainers <rion4ik@gmail.com>  %s\n' "$version" "$(date -R)" > "$work/source/debian/changelog"
+      printf '3.0 (native)\n' > "$work/source/debian/source/format"
       (cd "$work/source" && DEB_BUILD_OPTIONS=parallel=4 dpkg-buildpackage -b -us -uc)
       mkdir -p debs debug-debs
       for package in "$work/"*.deb "$work/"*.ddeb; do

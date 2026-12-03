@@ -28,7 +28,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          debian/prepare-source HEAD ${{ matrix.series }} 1 source-debs
+          debian/prepare-source "$(git describe --tags --abbrev=0 --match 'v[0-9]*')" ${{ matrix.series }} 1 source-debs
           dpkg-source -x source-debs/*.dsc extracted
           (cd extracted && dpkg-checkbuilddeps)
           test -x extracted/debian/rules
