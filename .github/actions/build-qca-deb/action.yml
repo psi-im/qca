@@ -30,26 +30,8 @@ runs:
         echo "::error::QCA version $version does not match release tag $source_ref"
         exit 1
       fi
-      work=$(mktemp -d)
-      trap 'rm -rf "$work"' EXIT
-      mkdir -p "$work/source"
-      git archive HEAD -- . ':!debian' | tar -x -C "$work/source"
-      cp -a "$PACKAGING_PATH" "$work/source/debian"
-      # Keep the existing release asset versions. Source uploads use quilt
-      # revisions, while binary-only SDK builds retain the upstream version.
-      printf 'qca3 (%s) unstable; urgency=medium\n\n  * Build QCA3 SDK.\n\n -- QCA3 maintainers <rion4ik@gmail.com>  %s\n' "$version" "$(date -R)" > "$work/source/debian/changelog"
-      printf '3.0 (native)\n' > "$work/source/debian/source/format"
-      (cd "$work/source" && DEB_BUILD_OPTIONS=parallel=4 dpkg-buildpackage -b -us -uc)
-      mkdir -p debs debug-debs
-      for package in "$work/"*.deb "$work/"*.ddeb; do
-        [[ -f "$package" ]] || continue
-        name=$(basename "$package")
-        if [[ "$name" == *-dbgsym_* ]]; then
-          cp "$package" "debug-debs/${name%.ddeb}.deb"
-        else
-          cp "$package" debs/
-        fi
-      done
+      DEB_BUILD_OPTIONS=parallel=4 "$PACKAGING_PATH/build-deb" HEAD debs
+      mv debs/symbols debug-debs
       test "$(find debs -name '*.deb' | wc -l)" -eq 4
       test "$(find debug-debs -name '*.deb' | wc -l)" -eq 3
       runtime=$(find debs -name 'libqca3-qt6-3_*.deb')

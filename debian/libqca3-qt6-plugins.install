@@ -1,2 +1,1 @@
-usr/lib/qca3-qt6/crypto/*qca-ossl*.so
-usr/lib/qca3-qt6/crypto/*qca-cyrus-sasl*.so
+usr/lib/qca3-qt6/crypto/*.so
