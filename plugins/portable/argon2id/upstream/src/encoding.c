@@ -386,7 +386,10 @@ int encode_string(char *dst, size_t dst_len, argon2_context *ctx,
 #define SX(x)                                                                  \
     do {                                                                       \
         char tmp[30];                                                          \
-        sprintf(tmp, "%lu", (unsigned long)(x));                               \
+        int sx_len = snprintf(tmp, sizeof(tmp), "%lu", (unsigned long)(x));    \
+        if (sx_len < 0 || (size_t)sx_len >= sizeof(tmp)) {                     \
+            return ARGON2_ENCODING_FAIL;                                       \
+        }                                                                      \
         SS(tmp);                                                               \
     } while ((void)0, 0)
 
