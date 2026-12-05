@@ -115,8 +115,9 @@ Before a release, run the specialized workflows on the reviewed master SHA
 when there is no successful applicable run for that SHA. Keep the full release
 SDK and Debian package matrix unchanged.
 
-FreeBSD 14.5 and Haiku R1 Beta 6 use isolated QEMU guests on Ubuntu runners.
+FreeBSD 14.5, OpenBSD 8.0 and Haiku R1 Beta 6 use isolated QEMU guests on Ubuntu runners.
 The portability workflow runs manually (and when its own recipe changes), using
-system Qt6 and OpenSSL, checking both compilation and CTest. It does not publish
+system Qt6 and OpenSSL on FreeBSD/Haiku, and base-system LibreSSL on OpenBSD.
+It checks compilation and CTest, and verifies LibreSSL linkage on OpenBSD. It does not publish
 SDKs or claim support for every provider. Guest package availability and actual
 runtime results must be verified before advertising tested support.
