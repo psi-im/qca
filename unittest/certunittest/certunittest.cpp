@@ -64,6 +64,7 @@ private Q_SLOTS:
     void csr();
     void csr2();
     void cleanupTestCase();
+    void unavailableCertificates();
 
 private:
     QCA::Initializer *m_init;
@@ -1299,6 +1300,48 @@ void CertUnitTest::csr2()
         }
     }
 }
+void CertUnitTest::unavailableCertificates()
+{
+    QCA::Certificate cert;
+    QVERIFY(cert.isNull());
+    QVERIFY(cert.fingerprint().isEmpty());
+    QVERIFY(cert.toDER().isEmpty());
+    QVERIFY(!cert.matchesHostName(QStringLiteral("example.test")));
+    QVERIFY(cert.validate(QCA::CertificateCollection(), QCA::CertificateCollection()) != QCA::ValidityGood);
+    QCA::CertificateAuthority ca(cert, QCA::PrivateKey(), QString());
+    QVERIFY(ca.certificate().isNull());
+    QVERIFY(ca.createCRL(QDateTime()).isNull());
+    QVERIFY(QCA::KeyBundle().toArray(QCA::SecureArray()).isEmpty());
+    class MissingProvider : public QCA::Provider
+    {
+    public:
+        int qcaVersion() const override { return QCA_VERSION; }
+        QString name() const override { return QStringLiteral("test-missing-cert-context"); }
+        QStringList features() const override
+        {
+            return {QStringLiteral("cert"), QStringLiteral("csr"), QStringLiteral("pkcs12"),
+                    QStringLiteral("pgpkey")};
+        }
+        Context *createContext(const QString &) override { return nullptr; }
+    };
+    const QString provider = QStringLiteral("test-missing-cert-context");
+    QVERIFY(QCA::insertProvider(new MissingProvider));
+    QCA::ConvertResult result = QCA::ConvertGood;
+    QVERIFY(QCA::Certificate::fromDER(QByteArray("invalid"), &result, provider).isNull());
+    QCOMPARE(result, QCA::ErrorDecode);
+    result = QCA::ConvertGood;
+    QVERIFY(QCA::CertificateRequest::fromPEM(QStringLiteral("invalid"), &result, provider).isNull());
+    QCOMPARE(result, QCA::ErrorDecode);
+    QVERIFY(!QCA::CertificateRequest::canUseFormat(QCA::PKCS10, provider));
+    result = QCA::ConvertGood;
+    QVERIFY(QCA::KeyBundle::fromArray(QByteArray("invalid"), QCA::SecureArray(), &result, provider).isNull());
+    QCOMPARE(result, QCA::ErrorDecode);
+    result = QCA::ConvertGood;
+    QVERIFY(QCA::PGPKey::fromArray(QByteArray("invalid"), &result, provider).isNull());
+    QCOMPARE(result, QCA::ErrorDecode);
+    QVERIFY(QCA::unloadProvider(provider));
+}
+
 QTEST_MAIN(CertUnitTest)
 
 #include "certunittest.moc"
