@@ -99,3 +99,24 @@ pull requests from the same repository. Pull requests from forks perform a
 read-only availability check.
 
 The dependency workflow is concurrency-serialized so simultaneous CI and package runs reuse the same published bundles.
+
+## Test workflow selection
+
+Build and test (`ci.yml`) remains the baseline Linux, Windows (Qt5 and Qt6,
+native-only CNG/SSPI shared and static), Intel macOS and Android check.
+Android native-only smoke tests include BigInteger checks; do not run a second
+copy from arithmetic.yml.
+
+Specialized workflows retain manual dispatch and run automatically on relevant
+changes: arithmetic.yml (core arithmetic, secure memory and build configuration),
+sanitizers.yml (shared core, Linux providers and tests), argon2id.yml (KDF and
+OpenSSL compatibility on Debian 13), and debian-packaging.yml (Debian recipes).
+Before a release, run the specialized workflows on the reviewed master SHA
+when there is no successful applicable run for that SHA. Keep the full release
+SDK and Debian package matrix unchanged.
+
+FreeBSD 14.5 and Haiku R1 Beta 6 use isolated QEMU guests on Ubuntu runners.
+The portability workflow runs manually (and when its own recipe changes), using
+system Qt6 and OpenSSL, checking both compilation and CTest. It does not publish
+SDKs or claim support for every provider. Guest package availability and actual
+runtime results must be verified before advertising tested support.

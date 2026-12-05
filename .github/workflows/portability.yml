@@ -1,0 +1,50 @@
+name: FreeBSD and Haiku portability
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/portability.yml'
+      - '.github/scripts/test-portability.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  freebsd:
+    name: FreeBSD 14.5 / Qt6
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: '14.5'
+          arch: x86_64
+          copyback: false
+          prepare: |
+            pkg install -y cmake ninja qt6-base pkgconf openssl git
+          run: |
+            sh .github/scripts/test-portability.sh
+
+  haiku:
+    name: Haiku R1 Beta 6 / Qt6
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: vmactions/haiku-vm@4d49d1f4d8c265fe5b27c41aa98b7153255d9d4c # v1.1.6
+        with:
+          release: r1beta6
+          arch: x86_64
+          copyback: false
+          prepare: |
+            pkgman install -y haiku_devel gcc cmake ninja pkgconfig qt6_base_devel openssl3_devel git
+          run: |
+            sh .github/scripts/test-portability.sh
