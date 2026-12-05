@@ -66,12 +66,12 @@ bool aesStreaming()
             for (auto padding : {Cipher::NoPadding, Cipher::PKCS7}) {
                 if (mode == Cipher::CTR && padding == Cipher::PKCS7)
                     continue;
-                const auto feature = algorithm + (mode == Cipher::CTR ? "-ctr" :
+                const QString feature = algorithm + (mode == Cipher::CTR ? "-ctr" :
                     padding == Cipher::PKCS7 ? "-cbc-pkcs7" : "-cbc");
                 // AES-192 is optional on some Android devices.
-                if (key.size() == 24 && !isSupported(feature, provider))
+                if (key.size() == 24 && !isSupported(QStringList{feature}, provider))
                     continue;
-                if (!check(isSupported(feature, provider), "required native AES streaming mode"))
+                if (!check(isSupported(QStringList{feature}, provider), "required native AES streaming mode"))
                     return false;
                 const auto &iv = mode == Cipher::CTR ? ctrIv : cbcIv;
                 const auto input = part(plain, 0, padding == Cipher::PKCS7 ? 17 : 32);
@@ -112,6 +112,30 @@ bool aesStreaming()
                 if (!check(finish(enc, input) == expected && enc.ok(), "AES clear and reuse"))
                     return false;
                 if (padding == Cipher::PKCS7) {
+                    // Empty and block-aligned input still require an extra
+                    // padding block. Also exercise a held full block followed
+                    // by a single byte, then the rest of the ciphertext.
+                    for (int n : {0, 16, 32}) {
+                        const auto message = part(plain, 0, n);
+                        enc.clear();
+                        const auto padded = finish(enc, message);
+                        if (!check(enc.ok() && padded.size() == n + 16, "CBC full padding block"))
+                            return false;
+                        dec.clear();
+                        SecureArray restored(dec.update(part(padded, 0, 16)));
+                        if (!check(dec.ok() && restored.isEmpty(), "CBC hold-back"))
+                            return false;
+                        if (padded.size() > 16) {
+                            restored += SecureArray(dec.update(part(padded, 16, 1)));
+                            if (!check(dec.ok(), "CBC held block followed by a byte"))
+                                return false;
+                            restored += finish(dec, part(padded, 17, padded.size() - 17));
+                        } else {
+                            restored += SecureArray(dec.final());
+                        }
+                        if (!check(dec.ok() && restored == message, "CBC full padding round trip"))
+                            return false;
+                    }
                     auto corrupt = result;
                     // Last plaintext byte is 15; corrupt it to zero through
                     // CBC's previous ciphertext, making invalid padding deterministic.

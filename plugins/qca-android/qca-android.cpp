@@ -677,7 +677,8 @@ public:
         : CipherContext(p, type), api(api), keyBytes(keyBytes), mode(mode) {}
     AndroidAes(const AndroidAes &other)
         : CipherContext(other), api(other.api), keyBytes(other.keyBytes), mode(other.mode),
-          direction(other.direction), active(other.active), key(other.key), ctrOffset(other.ctrOffset)
+          direction(other.direction), active(other.active), key(other.key),
+          pendingSize(other.pendingSize), ctrOffset(other.ctrOffset)
     {
         if (active && (!copyBuffer(chain, other.chain) || !copyBuffer(pending, other.pending)))
             discard();
@@ -696,7 +697,7 @@ public:
             return;
         direction = dir;
         key = newKey;
-        if (!copyBuffer(chain, iv)) {
+        if (!copyBuffer(chain, iv) || (mode != AesMode::Ctr && !resizeBuffer(pending, block))) {
             discard();
             return;
         }
@@ -722,9 +723,9 @@ public:
             return true;
         }
 
-        if (in.size() > std::numeric_limits<int>::max() - pending.size())
+        if (in.size() > std::numeric_limits<int>::max() - pendingSize)
             return fail(out);
-        const int total = pending.size() + in.size();
+        const int total = pendingSize + in.size();
         int count = total / block * block;
         // Leave the final ciphertext block for native PKCS#7 validation.
         if (mode == AesMode::CbcPkcs7 && direction == Decode && count == total)
@@ -733,16 +734,15 @@ public:
             return fail(out);
 
         int consumed = 0, produced = 0;
-        if (count && !pending.isEmpty()) {
-            const int oldSize = pending.size();
-            consumed = block - oldSize;
-            if (!resizeBuffer(pending, block))
-                return fail(out);
+        if (count && pendingSize) {
+            consumed = block - pendingSize;
             if (consumed)
-                std::memcpy(pending.data() + oldSize, in.constData(), consumed);
+                std::memcpy(pending.data() + pendingSize, in.constData(), consumed);
             if (!process(j, pending.constData(), block, out->data()))
                 return fail(out);
-            pending.clear();
+            // Retain the allocated block, not the consumed plaintext.
+            pending.fill(0);
+            pendingSize = 0;
             produced = block;
         }
         const int direct = count - produced;
@@ -751,10 +751,11 @@ public:
         consumed += direct;
         const int tail = in.size() - consumed;
         if (tail) {
-            const int oldSize = pending.size();
-            if (!resizeBuffer(pending, oldSize + tail))
+            // The alignment/hold-back calculation bounds this to one block.
+            if (tail > block - pendingSize)
                 return fail(out);
-            std::memcpy(pending.data() + oldSize, in.constData() + consumed, tail);
+            std::memcpy(pending.data() + pendingSize, in.constData() + consumed, tail);
+            pendingSize += tail;
         }
         return true;
     }
@@ -769,10 +770,10 @@ public:
                 // The streaming cipher processes complete unpadded blocks.
                 // Delegate padding and its validation to a native padded
                 // Cipher starting at the current chaining value.
-                ok = direction == Encode || pending.size() == block;
+                ok = direction == Encode || pendingSize == block;
                 auto cipher = ok ? initCipher(j, api, "AES/CBC/PKCS5Padding", direction, key, chain) : nullptr;
-                JavaBytes input(j, pending.size());
-                if (cipher && input.write(pending.constData(), pending.size())) {
+                JavaBytes input(j, pendingSize);
+                if (cipher && input.write(pending.constData(), pendingSize)) {
                     JavaBytes result(j, static_cast<jbyteArray>(j.call(cipher, api.doFinal, input.value)));
                     const int n = result.size();
                     ok = (direction == Encode ? n == block : n >= 0 && n < block)
@@ -781,7 +782,7 @@ public:
                     ok = false;
                 }
             } else {
-                ok = pending.isEmpty() && ensureState(j);
+                ok = pendingSize == 0 && ensureState(j);
                 JavaBytes empty(j, 0);
                 if (ok && empty.value) {
                     JavaBytes result(j, static_cast<jbyteArray>(j.call(state, api.doFinal, empty.value)));
@@ -898,6 +899,7 @@ private:
         key = SymmetricKey();
         chain = SecureArray();
         pending = SecureArray();
+        pendingSize = 0;
         ctrOffset = 0;
     }
 
@@ -908,6 +910,7 @@ private:
     bool active = false;
     SymmetricKey key;
     SecureArray chain, pending;
+    int pendingSize = 0;
     int ctrOffset = 0;
     jobject state = nullptr;
 };
