@@ -66,7 +66,7 @@ bool aesStreaming()
             for (auto padding : {Cipher::NoPadding, Cipher::PKCS7}) {
                 if (mode == Cipher::CTR && padding == Cipher::PKCS7)
                     continue;
-                const QString feature = algorithm + (mode == Cipher::CTR ? "-ctr" :
+                const QString feature = algorithm + QLatin1String(mode == Cipher::CTR ? "-ctr" :
                     padding == Cipher::PKCS7 ? "-cbc-pkcs7" : "-cbc");
                 // AES-192 is optional on some Android devices.
                 if (key.size() == 24 && !isSupported(QStringList{feature}, provider))
