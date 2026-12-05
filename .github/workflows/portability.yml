@@ -13,13 +13,15 @@ permissions:
 jobs:
   freebsd:
     name: FreeBSD 14.5 / Qt6
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Preserve source version for the VM
+        run: git describe --tags --abbrev=0 --match 'v[0-9]*' > .version
       - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: '14.5'
@@ -32,13 +34,15 @@ jobs:
 
   haiku:
     name: Haiku R1 Beta 6 / Qt6
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Preserve source version for the VM
+        run: git describe --tags --abbrev=0 --match 'v[0-9]*' > .version
       - uses: vmactions/haiku-vm@4d49d1f4d8c265fe5b27c41aa98b7153255d9d4c # v1.1.6
         with:
           release: r1beta6
@@ -51,13 +55,15 @@ jobs:
 
   openbsd:
     name: OpenBSD 8.0 / Qt6 / LibreSSL
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Preserve source version for the VM
+        run: git describe --tags --abbrev=0 --match 'v[0-9]*' > .version
       - uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
         with:
           release: '8.0'
