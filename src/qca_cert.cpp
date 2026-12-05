@@ -31,6 +31,7 @@
 #include <QRegularExpression>
 #endif
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTextStream>
 #include <QUrl>
 
@@ -2530,17 +2531,25 @@ bool CertificateCollection::canUsePKCS7(const QString &provider)
 
 bool CertificateCollection::toFlatTextFile(const QString &fileName)
 {
-    QFile f(fileName);
-    if (!f.open(QFile::WriteOnly))
+    QSaveFile f(fileName);
+    if (!f.open(QIODevice::WriteOnly))
         return false;
 
     QTextStream ts(&f);
-    int         n;
-    for (n = 0; n < d->certs.count(); ++n)
-        ts << d->certs[n].toPEM();
-    for (n = 0; n < d->crls.count(); ++n)
-        ts << d->crls[n].toPEM();
-    return true;
+    for (const auto &cert : d->certs) {
+        const auto pem = cert.toPEM();
+        if (pem.isEmpty())
+            return false;
+        ts << pem;
+    }
+    for (const auto &crl : d->crls) {
+        const auto pem = crl.toPEM();
+        if (pem.isEmpty())
+            return false;
+        ts << pem;
+    }
+    ts.flush();
+    return ts.status() == QTextStream::Ok && f.commit();
 }
 
 bool CertificateCollection::toPKCS7File(const QString &fileName, const QString &provider)

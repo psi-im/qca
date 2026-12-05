@@ -23,6 +23,8 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QtCrypto>
 
@@ -1312,6 +1314,23 @@ void CertUnitTest::unavailableCertificates()
     QVERIFY(ca.certificate().isNull());
     QVERIFY(ca.createCRL(QDateTime()).isNull());
     QVERIFY(QCA::KeyBundle().toArray(QCA::SecureArray()).isEmpty());
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(QStringLiteral("certificates.pem"));
+    const QByteArray original("existing data");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(original), qint64(original.size()));
+    file.close();
+
+    QCA::CertificateCollection collection;
+    collection.addCertificate(cert);
+    QVERIFY(!collection.toFlatTextFile(path));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), original);
+    file.close();
+
     class MissingProvider : public QCA::Provider
     {
     public:
