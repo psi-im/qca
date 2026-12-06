@@ -34,7 +34,15 @@
 
 static int benchmark(const QString &provider)
 {
+    if (!QCA::isSupported("random", provider)) {
+        qWarning() << "Requested random provider is not available:" << provider;
+        return 1;
+    }
     QCA::Random rng(provider);
+    if (!rng.provider() || rng.provider()->name() != provider) {
+        qWarning() << "Could not select requested random provider:" << provider;
+        return 1;
+    }
     QCA::SecureArray bytes;
     for (int size : {1, 4, 16, 32, 256, 4096, 65536}) {
         const int iterations = qBound(128, (4 * 1024 * 1024) / size, 100000);
