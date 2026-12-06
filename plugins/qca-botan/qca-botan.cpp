@@ -17,6 +17,7 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA
  *
  */
+#include <QDebug>
 #include <QElapsedTimer>
 #include <QtCrypto>
 #include <QtPlugin>
@@ -25,6 +26,7 @@
 
 #include <botan/auto_rng.h>
 #include <botan/block_cipher.h>
+#include <botan/exceptn.h>
 #include <botan/filters.h>
 #include <botan/hash.h>
 #include <botan/kdf.h>
@@ -53,9 +55,16 @@ public:
 
     QCA::SecureArray nextBytes(int size) override
     {
-        QCA::SecureArray      buf(size);
-        Botan::AutoSeeded_RNG rng;
-        rng.randomize(reinterpret_cast<Botan::byte *>(buf.data()), buf.size());
+        if (size <= 0)
+            return {};
+        QCA::SecureArray buf(size);
+        try {
+            Botan::AutoSeeded_RNG rng;
+            rng.randomize(reinterpret_cast<Botan::byte *>(buf.data()), buf.size());
+        } catch (const Botan::Exception &) {
+            qWarning("qca-botan: native random generation failed");
+            return {};
+        }
         return buf;
     }
 };
