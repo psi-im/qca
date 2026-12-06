@@ -441,9 +441,17 @@ static X509_EXTENSION *new_subject_key_id(X509 *cert)
 static X509_EXTENSION *new_basic_constraints(bool ca, int pathlen)
 {
     BASIC_CONSTRAINTS *bs = BASIC_CONSTRAINTS_new();
-    bs->ca                = (ca ? 1 : 0);
-    bs->pathlen           = ASN1_INTEGER_new();
-    ASN1_INTEGER_set(bs->pathlen, pathlen);
+    if (!bs)
+        return nullptr;
+    bs->ca = (ca ? 1 : 0);
+    // RFC 5280: pathLenConstraint may only appear in CA certificates.
+    if (ca && pathlen >= 0) {
+        bs->pathlen = ASN1_INTEGER_new();
+        if (!bs->pathlen || ASN1_INTEGER_set(bs->pathlen, pathlen) != 1) {
+            BASIC_CONSTRAINTS_free(bs);
+            return nullptr;
+        }
+    }
 
     X509_EXTENSION *ex = X509V3_EXT_i2d(NID_basic_constraints, 1, bs); // 1 = critical
     BASIC_CONSTRAINTS_free(bs);
@@ -1899,11 +1907,13 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     else
         return nullptr;
 
-    const std::unique_ptr<PKeyContext> subjectKey(req.subjectPublicKey());
-    const auto *nativeKey = dynamic_cast<const MyPKeyContext *>(subjectKey.get());
-    if (!nativeKey || !nativeKey->get_pkey())
+    // Verify and issue using the exact public key encoded in the CSR.
+    // Avoid exporting and reconstructing the key through QCA's key types.
+    const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> subjectKey(
+        X509_REQ_get_pubkey(nativeRequest->item.req), EVP_PKEY_free);
+    if (!subjectKey)
         return nullptr;
-    if (X509_REQ_verify(nativeRequest->item.req, nativeKey->get_pkey()) != 1) {
+    if (X509_REQ_verify(nativeRequest->item.req, subjectKey.get()) != 1) {
         qWarning("qca-ossl: cannot sign a certificate request with an invalid signature");
         return nullptr;
     }
@@ -1931,7 +1941,7 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     ASN1_TIME_set(X509_getm_notBefore(x), QDateTime::currentDateTimeUtc().toSecsSinceEpoch());
     ASN1_TIME_set(X509_getm_notAfter(x), notValidAfter.toSecsSinceEpoch());
 
-    X509_set_pubkey(x, nativeKey->get_pkey());
+    X509_set_pubkey(x, subjectKey.get());
     X509_set_subject_name(x, subjectName);
     X509_NAME_free(subjectName);
     X509_set_issuer_name(x, X509_get_subject_name(caCert.cert));
