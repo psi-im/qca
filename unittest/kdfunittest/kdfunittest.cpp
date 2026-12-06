@@ -183,6 +183,12 @@ void KDFUnitTest::pbkdf1sha1Tests()
             copy.context(); // detach
             QCA::SymmetricKey key = pbkdf.makeKey(password, iv, outputLength, iterationCount);
             QCOMPARE(QCA::arrayToHex(key.toByteArray()), output);
+            if (provider == QLatin1String("qca-ossl")) {
+                QCOMPARE(pbkdf.makeKey(password, iv, outputLength, iterationCount), key);
+                QVERIFY(pbkdf.makeKey(password, iv, outputLength, 0u).isEmpty());
+                QVERIFY(pbkdf.makeKey(password, iv, 21, iterationCount).isEmpty());
+                QCOMPARE(pbkdf.makeKey(password, iv, outputLength, iterationCount), key);
+            }
         }
     }
     if (!anyProviderTested)
@@ -657,6 +663,12 @@ void KDFUnitTest::hkdfTests()
 
             QCA::SymmetricKey key = hkdf.makeKey(password, saltv, infov, output.size() / 2);
             QCOMPARE(QCA::arrayToHex(key.toByteArray()), output);
+            if (provider == QLatin1String("qca-ossl")) {
+                QVERIFY(hkdf.makeKey(password, saltv, infov, 8161).isEmpty());
+                QVERIFY(hkdf.makeKey(password, saltv, infov, 0).isEmpty());
+                QCOMPARE(hkdf.makeKey(password, saltv, infov, 8160).size(), 8160);
+                QCOMPARE(hkdf.makeKey(password, saltv, infov, output.size() / 2), key);
+            }
         }
     }
     if (!anyProviderTested)
