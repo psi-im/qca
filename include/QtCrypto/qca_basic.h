@@ -64,7 +64,12 @@ namespace QCA {
    static members - randomChar(), randomInt() and randomArray().
 
    \ingroup UserAPI
- */
+   \note A positive-size array request returns an empty array on failure.
+   Legacy scalar methods return zero on failure, which is indistinguishable
+   from a valid random value. Use the checked try methods when failure must
+   be detected, especially for cryptographic operations. The library does
+   not terminate the process or retry indefinitely on provider failure.
+*/
 class QCA_EXPORT Random : public Algorithm
 {
 public:
@@ -98,6 +103,7 @@ public:
        This method isn't normally required - you should use
        the static randomChar() method instead.
 
+       \warning Returns zero on failure. Use tryNextByte() to detect failure.
        \sa randomChar
     */
     uchar nextByte();
@@ -110,7 +116,8 @@ public:
 
        \param size the number of bytes to provide
 
-       \sa randomArray
+       \return Exactly size bytes on success, or an empty array on failure.
+       \sa randomArray, tryNextBytes
     */
     SecureArray nextBytes(int size);
 
@@ -124,6 +131,8 @@ myRandomChar = QCA::Random::randomChar();
        \endcode
 
        If you need a number of bytes, perhaps randomArray() may be of use.
+
+       \warning Returns zero on failure. Use tryRandomChar() to detect failure.
     */
     static uchar randomChar();
 
@@ -135,6 +144,8 @@ myRandomChar = QCA::Random::randomChar();
        \code
 myRandomInt = QCA::Random::randomInt();
        \endcode
+
+       \warning Returns zero on failure. Use tryRandomInt() to detect failure.
     */
     static int randomInt();
 
@@ -147,8 +158,41 @@ SecureArray arry = QCA::Random::randomArray(30);
        \endcode
 
        \param size the number of bytes to provide
+       \return Exactly size bytes on success, or an empty array on failure.
     */
     static SecureArray randomArray(int size);
+
+    /**
+       Generate a byte using this provider.
+       \return true on success; false on failure, with out set to zero.
+    */
+    [[nodiscard]] bool tryNextByte(uchar &out);
+
+    /**
+       Generate exactly size bytes using this provider.
+       Zero size succeeds with an empty array; negative size fails.
+       \return true on success; false on failure, with out cleared.
+    */
+    [[nodiscard]] bool tryNextBytes(int size, SecureArray &out);
+
+    /**
+       Generate a byte using the global provider.
+       \return true on success; false on failure, with out set to zero.
+    */
+    [[nodiscard]] static bool tryRandomChar(uchar &out);
+
+    /**
+       Generate an integer using the global provider.
+       \return true on success; false on failure, with out set to zero.
+    */
+    [[nodiscard]] static bool tryRandomInt(int &out);
+
+    /**
+       Generate exactly size bytes using the global provider.
+       Zero size succeeds with an empty array; negative size fails.
+       \return true on success; false on failure, with out cleared.
+    */
+    [[nodiscard]] static bool tryRandomArray(int size, SecureArray &out);
 
 private:
     class Private;
@@ -207,6 +251,9 @@ else
    For more information on hashing algorithms, see \ref hashing.
 
    \ingroup UserAPI
+   \note If the requested algorithm has no provider context, computation returns an
+   empty result. Check availability before use and do not treat an empty digest
+   as a successful hash.
 */
 class QCA_EXPORT Hash : public Algorithm, public BufferedComputation
 {
@@ -616,6 +663,11 @@ private:
    or "aes256-cbc").
 
    \ingroup UserAPI
+   \note Without a provider context, blockSize() returns zero, tag() is empty and
+   keyLength() describes an empty range (minimum greater than maximum).
+   An unconfigured or unsupported cipher has ok() == false. Failed update()
+   or final() calls return no output and remain failed until setup() or clear().
+   Previously returned streaming output cannot be revoked.
 */
 
 class QCA_EXPORT Cipher : public Algorithm, public Filter
@@ -863,6 +915,9 @@ private:
    "HMAC: Keyed-Hashing for Message Authentication"
 
    \ingroup UserAPI
+   \note If no provider context is available, computation returns an empty result
+   and keyLength() describes an empty range (minimum greater than maximum).
+   Check availability and the expected MAC length before accepting a result.
 */
 class QCA_EXPORT MessageAuthenticationCode : public Algorithm, public BufferedComputation
 {
@@ -989,6 +1044,8 @@ private:
 
    \ingroup UserAPI
 
+   \note If no provider context is available, makeKey() returns an empty key and
+   the timed overload sets the iteration count to zero when supplied.
 */
 class QCA_EXPORT KeyDerivationFunction : public Algorithm
 {
@@ -1136,6 +1193,7 @@ public:
    as specified in RFC5869.
 
    \ingroup UserAPI
+   \note If no provider context is available, makeKey() returns an empty key.
 */
 class QCA_EXPORT HKDF : public Algorithm
 {
