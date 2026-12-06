@@ -1883,6 +1883,11 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     else
         return nullptr;
 
+    const std::unique_ptr<PKeyContext> subjectKey(req.subjectPublicKey());
+    const auto *nativeKey = dynamic_cast<const MyPKeyContext *>(subjectKey.get());
+    if (!nativeKey || !nativeKey->get_pkey())
+        return nullptr;
+
     cert = new MyCertContext(provider());
 
     subjectOpts.setInfoOrdered(props.subject);
@@ -1901,7 +1906,7 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     ASN1_TIME_set(X509_getm_notBefore(x), QDateTime::currentDateTimeUtc().toSecsSinceEpoch());
     ASN1_TIME_set(X509_getm_notAfter(x), notValidAfter.toSecsSinceEpoch());
 
-    X509_set_pubkey(x, static_cast<const MyPKeyContext *>(req.subjectPublicKey())->get_pkey());
+    X509_set_pubkey(x, nativeKey->get_pkey());
     X509_set_subject_name(x, subjectName);
     X509_NAME_free(subjectName);
     X509_set_issuer_name(x, X509_get_subject_name(caCert.cert));

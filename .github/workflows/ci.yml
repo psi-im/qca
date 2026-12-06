@@ -394,7 +394,18 @@ jobs:
             export DYLD_LIBRARY_PATH="$PWD/build/lib:${DYLD_LIBRARY_PATH:-}"
           fi
           export QT_FORCE_STDERR_LOGGING=1
-          ctest --test-dir build -C Release -R '^(KeyDerivationFunction|SaslChannelBinding|WinGss\..*)$' -V | tee sasl-tests.log
+          if ! ctest --test-dir build -C Release -R '^(KeyDerivationFunction|SaslChannelBinding|WinGss\..*)$' -V | tee sasl-tests.log; then
+            if [[ "$RUNNER_OS" == macOS ]]; then
+              # Preserve the failing test status and collect the teardown stack.
+              for binary in kdfunittest saslchannelbindingunittest; do
+                exe="$(find "$PWD/build" -type f -name "$binary" -print -quit)"
+                if [[ -n "$exe" ]]; then
+                  (cd "$PWD/build/bin" && lldb --batch -o "settings set target.disable-aslr false" -o run -k "thread backtrace all" -- "$exe") || true
+                fi
+              done
+            fi
+            exit 1
+          fi
           # Optional-provider tests normally skip missing mechanisms. These
           # bundles promise SCRAM, so require actual successful exchanges.
           for row in sha1-plus sha256-plus sha384-plus sha512-plus sha256-plus-interactive sha256-plus-bad-signature; do
