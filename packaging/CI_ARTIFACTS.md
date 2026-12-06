@@ -115,9 +115,12 @@ Before a release, run the specialized workflows on the reviewed master SHA
 when there is no successful applicable run for that SHA. Keep the full release
 SDK and Debian package matrix unchanged.
 
+The LibreSSL workflow builds a checksum-pinned LibreSSL release on Linux, checks
+the provider's runtime linkage and runs CTest. Changes to relevant source and
+test files trigger it on pull requests. It can also run manually.
+
 FreeBSD 14.5, OpenBSD 8.0 and Haiku R1 Beta 6 use isolated QEMU guests on Ubuntu runners.
 The portability workflow runs manually (and when its own recipe changes), using
-system Qt6 and OpenSSL on FreeBSD/Haiku, and base-system LibreSSL on OpenBSD.
-It checks compilation and CTest, and verifies LibreSSL linkage on OpenBSD. It does not publish
-SDKs or claim support for every provider. Guest package availability and actual
-runtime results must be verified before advertising tested support.
+system Qt6 and OpenSSL on FreeBSD/Haiku. OpenBSD runs separate jobs for
+base-system LibreSSL and packaged OpenSSL. These jobs check compilation,
+provider linkage and CTest. The workflow does not publish SDKs.

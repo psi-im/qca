@@ -34,9 +34,20 @@ QCA3 brings a common C++ cryptographic API to a broad range of operating systems
 | OpenBSD | x86-64, Qt 6 | Native build and test coverage with base-system LibreSSL and packaged OpenSSL; qualification in progress |
 | Haiku | x86-64, Qt 6 | Native build and test coverage in the portability workflow; qualification in progress |
 
-[Release downloads](https://github.com/psi-im/qca/releases) · [Build and test CI](https://github.com/psi-im/qca/actions/workflows/ci.yml) · [BSD and Haiku portability CI](https://github.com/psi-im/qca/actions/workflows/portability.yml)
+[Release downloads](https://github.com/psi-im/qca/releases) · [Build and test CI](https://github.com/psi-im/qca/actions/workflows/ci.yml) · [LibreSSL on Linux](https://github.com/psi-im/qca/actions/workflows/libressl.yml) · [BSD and Haiku portability CI](https://github.com/psi-im/qca/actions/workflows/portability.yml)
 
 The matrix describes tested or targeted configurations, not exclusive architecture or operating-system requirements. BSD and Haiku are currently source-build targets, not published SDKs. Provider availability and supported cryptographic operations vary by platform.
+
+With LibreSSL 4.4, `qca-ossl` supports client SNI and servers with a certificate
+configured before starting the handshake. Server-side certificate selection
+through `TLS::hostNameReceived()` requires a backend with a pausable ClientHello
+callback. TLS 1.3 cipher constraints require the backend's cipher-suite setter.
+Certificate validation follows LibreSSL's validity encoding rules, including
+the use of UTCTime for dates before 2050. Native DSA private key storage is
+managed and wiped by LibreSSL and is outside QCA's protected allocator.
+Use one SSL implementation per process when shared libraries expose
+unversioned symbols. The provider refuses to load if its libcrypto version
+query resolves to a different ABI family.
 
 ## QCA 3 vs QCA 2
 
