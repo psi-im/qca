@@ -2104,9 +2104,12 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
     X509_REQ *x = X509_REQ_new();
     if (!x)
         return false;
-
-    // public key
-    X509_REQ_set_pubkey(x, pk);
+    // PKCS#10 requires version 0. Recent OpenSSL releases also require
+    // the version to be initialized explicitly for in-memory verification.
+    if (X509_REQ_set_version(x, 0L) != 1 || X509_REQ_set_pubkey(x, pk) != 1) {
+        X509_REQ_free(x);
+        return false;
+    }
 
     // subject
     X509_NAME *name = new_cert_name(info);
