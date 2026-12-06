@@ -2262,9 +2262,14 @@ public:
 // OPENSSL_VERSION_MAJOR is only defined in openssl3
 #ifdef OPENSSL_VERSION_MAJOR
         // Keep our own reference: another library may unload its default provider.
-        // Leave the application's default property query unchanged.
-        if (!EVP_default_properties_is_fips_enabled(nullptr))
-            defaultProvider = OSSL_PROVIDER_try_load(nullptr, "default", 1);
+        // Activate any implicit fallback first, preserving its independent
+        // lifetime. Explicitly loading default with fallbacks still pending
+        // can create a duplicate provider and double-free it at cleanup
+        // (OpenSSL #32079). Do not change the application's property query.
+        if (!EVP_default_properties_is_fips_enabled(nullptr)) {
+            OSSL_PROVIDER_available(nullptr, "default");
+            defaultProvider = OSSL_PROVIDER_try_load(nullptr, "default", 0);
+        }
         legacyProvider = OSSL_PROVIDER_try_load(nullptr, "legacy", 1);
         s_legacyProviderAvailable = legacyProvider != nullptr;
 #else
