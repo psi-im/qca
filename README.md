@@ -26,13 +26,13 @@ QCA3 brings a common C++ cryptographic API to a broad range of operating systems
 
 | Platform | Architecture / Qt | Availability |
 | --- | --- | --- |
-| Linux | x86-64, Qt 5 / Qt 6 | Source builds and CI; selected Debian and Ubuntu packages |
+| Linux | x86-64, Qt 5 / Qt 6 | Source builds and CI, including `qca-ossl` with LibreSSL 4.4 on Qt 6; selected Debian and Ubuntu packages |
 | Windows | x86-64, Qt 5 / Qt 6 | SDKs and CI; native CNG, Crypt32 and Schannel providers, including OpenSSL-free configurations |
 | macOS | Intel and Apple Silicon, Qt 6 | SDKs for both architectures; Intel CI |
 | Android | ARM64, x86 and x86-64, Qt 6 | SDKs; Android emulator testing and native platform cryptography |
-| FreeBSD | x86-64, Qt 6 | Native build and test coverage in the portability workflow |
-| OpenBSD | x86-64, Qt 6 | Native build and test coverage with base-system LibreSSL and packaged OpenSSL; qualification in progress |
-| Haiku | x86-64, Qt 6 | Native build and test coverage in the portability workflow; qualification in progress |
+| FreeBSD 14.5 | x86-64, Qt 6 | Source builds and CTest in CI with OpenSSL |
+| OpenBSD 8.0 | x86-64, Qt 6 | Source builds and CTest in CI with base-system LibreSSL and packaged OpenSSL 3.5 |
+| Haiku R1 Beta 6 | x86-64, Qt 6 | Source builds and CTest in CI with OpenSSL |
 
 [Release downloads](https://github.com/psi-im/qca/releases) · [Build and test CI](https://github.com/psi-im/qca/actions/workflows/ci.yml) · [LibreSSL on Linux](https://github.com/psi-im/qca/actions/workflows/libressl.yml) · [BSD and Haiku portability CI](https://github.com/psi-im/qca/actions/workflows/portability.yml)
 
