@@ -26,6 +26,9 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QList>
+#ifdef Q_OS_HAIKU
+#include <QTimer>
+#endif
 
 namespace QCA {
 
@@ -137,6 +140,11 @@ public:
     QString                  fileName; // file (optionally w/ path) as provided by user
     QString                  filePath; // absolute path of file, calculated by us
     bool                     fileExisted;
+#ifdef Q_OS_HAIKU
+    QTimer                   *pollTimer = nullptr;
+    QDateTime                 modified;
+    qint64                    fileSize = -1;
+#endif
 
     Private(FileWatch *_q)
         : QObject(_q)
@@ -149,6 +157,33 @@ public:
     void start(const QString &_fileName)
     {
         fileName = _fileName;
+#ifdef Q_OS_HAIKU
+        // The Qt backend on Haiku can miss file content changes. Poll metadata
+        // instead of registering a watcher that may never notify us.
+        if (fileName.isEmpty())
+            return;
+        const QFileInfo info(fileName);
+        filePath = info.absoluteFilePath();
+        fileExisted = info.exists();
+        modified = info.lastModified();
+        fileSize = info.size();
+        pollTimer = new QTimer(this);
+        connect(pollTimer, &QTimer::timeout, this, [this] {
+            const QFileInfo current(filePath);
+            const bool exists = current.exists();
+            const auto currentModified = current.lastModified();
+            const auto currentSize = current.size();
+            const bool changed = exists != fileExisted ||
+                (exists && (modified != currentModified || fileSize != currentSize));
+            fileExisted = exists;
+            modified = currentModified;
+            fileSize = currentSize;
+            if (changed)
+                emit q->changed();
+        });
+        pollTimer->start(500);
+        return;
+#endif
 
         watcher       = new QFileSystemWatcher(this);
         watcher_relay = new QFileSystemWatcherRelay(watcher, this);
@@ -192,6 +227,10 @@ public:
 
     void stop()
     {
+#ifdef Q_OS_HAIKU
+        delete pollTimer;
+        pollTimer = nullptr;
+#endif
         if (watcher) {
             delete watcher;
             delete watcher_relay;

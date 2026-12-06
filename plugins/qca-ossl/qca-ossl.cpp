@@ -395,9 +395,11 @@ public:
             iterationCount > unsigned(std::numeric_limits<int>::max()))
             return SymmetricKey();
         SecureArray out(static_cast<int>(keyLength));
-        if (PKCS5_PBKDF2_HMAC(secret.constData(),
+        // Some providers interpret a null password as reusing an existing
+        // HMAC key, not as an empty password.
+        if (PKCS5_PBKDF2_HMAC(secret.isEmpty() ? "" : secret.constData(),
                               secret.size(),
-                              reinterpret_cast<const unsigned char *>(salt.constData()),
+                              reinterpret_cast<const unsigned char *>(salt.isEmpty() ? "" : salt.constData()),
                               salt.size(),
                               int(iterationCount),
                               m_algorithm,

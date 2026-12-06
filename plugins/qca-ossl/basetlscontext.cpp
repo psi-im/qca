@@ -891,6 +891,26 @@ bool BaseOsslTLSContext::applyConstraints()
     }
     if (legacy.isEmpty() && modern.isEmpty())
         return false;
+#ifdef LIBRESSL_VERSION_NUMBER
+    // LibreSSL's cipher-list API also configures TLS 1.3. Explicitly exclude
+    // its default TLS 1.3 suites if the caller requested only legacy suites.
+    QByteArray suites = legacy;
+    if (!modern.isEmpty()) {
+        if (!suites.isEmpty())
+            suites += ':';
+        suites += modern;
+    } else {
+        suites += ":!TLSv1.3";
+    }
+    if (SSL_CTX_set_cipher_list(context, suites.constData()) != 1)
+        return false;
+    if (type() != QLatin1String("dtls")) {
+        if (modern.isEmpty() && SSL_CTX_set_max_proto_version(context, TLS1_2_VERSION) != 1)
+            return false;
+        if (legacy.isEmpty() && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
+            return false;
+    }
+#else
     const int legacyResult = SSL_CTX_set_cipher_list(context, legacy.constData());
     if (!legacy.isEmpty() && legacyResult != 1)
         return false;
@@ -909,6 +929,7 @@ bool BaseOsslTLSContext::applyConstraints()
     if (type() != QLatin1String("dtls") && legacy.isEmpty()
         && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
         return false;
+#endif
 #endif
     return true;
 }
