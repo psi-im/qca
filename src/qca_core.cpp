@@ -71,6 +71,7 @@ namespace QCA {
 
 // from qca_default
 Provider *create_default_provider();
+bool default_random_is_secure();
 
 //----------------------------------------------------------------------------
 // Global
@@ -312,7 +313,7 @@ bool haveSecureRandom()
 
     QMutexLocker locker(global_random_mutex());
     const auto *provider = global_random()->provider();
-    return provider && provider->name() != QLatin1String("default");
+    return provider && (provider->name() != QLatin1String("default") || default_random_is_secure());
 }
 
 bool isSupported(const QStringList &features, const QString &provider)

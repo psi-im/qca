@@ -213,10 +213,14 @@ QCA_EXPORT bool haveSecureMemory();
 /**
    Test if secure random is available
 
-   Secure random is considered available if the global random
-   provider is not the default provider.
+   Reports whether the selected global provider is a non-default provider
+   (as before), or the default provider has a native operating-system
+   random backend. This is a capability check, not a guarantee that a
+   particular request succeeds. Use Random::tryRandomArray() or the other
+   checked methods to detect failures. The default provider never falls
+   back to a non-cryptographic generator.
 
-  \return true if secure random is available
+  \return true if a secure random source is configured
 */
 QCA_EXPORT bool haveSecureRandom();
 
