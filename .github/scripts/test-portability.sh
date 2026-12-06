@@ -34,5 +34,12 @@ if [ "$(uname -s)" = OpenBSD ]; then
         exit 1
     fi
 fi
+# Haiku normally opens a crash dialog for an aborted process. The allocator
+# death tests must terminate unattended; keep the override scoped to them.
+if [ "$(uname -s)" = Haiku ]; then
+    settings="$HOME/config/settings/system/debug_server/settings"
+    mkdir -p "$(dirname "$settings")"
+    printf 'default_action user\nexecutable_actions {\n    securearrayunittest kill\n}\n' > "$settings"
+fi
 export QT_QPA_PLATFORM=offscreen
 ctest --test-dir build-portability --output-on-failure --no-tests=error --timeout 180

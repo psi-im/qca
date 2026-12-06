@@ -229,7 +229,11 @@ QStringList BaseOsslTLSContext::channelBindingTypes() const
     // RFC 7677 permits tls-unique when the extended master secret was
     // negotiated, or when session resumption was not used.  tls-unique is
     // not defined for TLS 1.3.
-    if (type() == QLatin1String("tls") && (SSL_get_extms_support(ssl) == 1 || SSL_session_reused(ssl) != 1)) {
+    bool uniqueAllowed = SSL_session_reused(ssl) != 1;
+#ifdef HAVE_OPENSSL_EXTMS_SUPPORT
+    uniqueAllowed = uniqueAllowed || SSL_get_extms_support(ssl) == 1;
+#endif
+    if (type() == QLatin1String("tls") && uniqueAllowed) {
         types += QStringLiteral("tls-unique");
     }
 

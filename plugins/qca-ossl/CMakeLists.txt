@@ -50,6 +50,12 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
     int main() { return 0; }
   " QCA_OSSL_HAS_ARGON2_API)
 
+  set(CMAKE_REQUIRED_LIBRARIES OpenSSL::SSL OpenSSL::Crypto)
+  check_symbol_exists(SSL_get_extms_support "openssl/ssl.h" HAVE_OPENSSL_EXTMS_SUPPORT)
+  if(HAVE_OPENSSL_EXTMS_SUPPORT)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_EXTMS_SUPPORT)
+  endif()
+
   cmake_pop_check_state()
 
   set(QCA_OSSL_SOURCES

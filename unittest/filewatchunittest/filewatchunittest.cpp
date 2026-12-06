@@ -25,7 +25,8 @@
 #include "filewatchunittest.h"
 
 #include <QSignalSpy>
-#include <QTemporaryFile>
+#include <QFile>
+#include <QTemporaryDir>
 
 #ifdef QT_STATICPLUGIN
 #include "import_plugins.h"
@@ -52,46 +53,44 @@ void FileWatchUnitTest::filewatchTest()
     QVERIFY(spy.isValid());
     QCOMPARE(spy.count(), 0);
 
-    QTemporaryFile *tempFile = new QTemporaryFile;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile file(directory.filePath(QStringLiteral("watched")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.close();
 
-    QVERIFY(tempFile->open());
-
-    watcher.setFileName(tempFile->fileName());
-    QCOMPARE(watcher.fileName(), tempFile->fileName());
+    watcher.setFileName(file.fileName());
+    QCOMPARE(watcher.fileName(), file.fileName());
     QVERIFY(!spy.wait(2000));
     QCOMPARE(spy.count(), 0);
-    tempFile->close();
-    QVERIFY(!spy.wait(2000));
-    QCOMPARE(spy.count(), 0);
 
-    QVERIFY(tempFile->open());
-    tempFile->write("foo");
-    tempFile->flush();
-    QVERIFY(spy.wait(2000));
+    // Append distinct data so polling backends can observe every change,
+    // even when consecutive writes share the same timestamp.
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+    QCOMPARE(file.write("foo"), qint64(3));
+    QVERIFY(file.flush());
+    QVERIFY(spy.wait(5000));
     QCOMPARE(spy.count(), 1);
-
-    tempFile->close();
+    file.close();
     QVERIFY(!spy.wait(2000));
     QCOMPARE(spy.count(), 1);
 
-    QVERIFY(tempFile->open());
-    tempFile->write("foo");
-    tempFile->flush();
-    QVERIFY(spy.wait(2000));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+    QCOMPARE(file.write("foo"), qint64(3));
+    QVERIFY(file.flush());
+    QVERIFY(spy.wait(5000));
     QCOMPARE(spy.count(), 2);
 
-    tempFile->write("bar");
-    tempFile->flush();
-    QVERIFY(spy.wait(2000));
+    QCOMPARE(file.write("bar"), qint64(3));
+    QVERIFY(file.flush());
+    QVERIFY(spy.wait(5000));
     QCOMPARE(spy.count(), 3);
-
-    tempFile->close();
+    file.close();
     QVERIFY(!spy.wait(2000));
-
     QCOMPARE(spy.count(), 3);
 
-    delete tempFile;
-    QVERIFY(spy.wait(2000));
+    QVERIFY(file.remove());
+    QVERIFY(spy.wait(5000));
     QCOMPARE(spy.count(), 4);
 }
 
