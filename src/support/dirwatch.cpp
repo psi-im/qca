@@ -21,13 +21,21 @@
 #include "qca_support.h"
 
 #include "qca_safeobj.h"
-#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QList>
 #ifdef Q_OS_HAIKU
-#include <QTimer>
+#include <QFile>
+#include <QMutex>
+
+#include <Looper.h>
+#include <Message.h>
+#include <NodeMonitor.h>
+#include <sys/stat.h>
+
+#include <atomic>
+#include <memory>
 #endif
 
 namespace QCA {
@@ -130,6 +138,142 @@ void DirWatch::setDirName(const QString &dir)
 // FileWatch
 //----------------------------------------------------------------------------
 
+#ifdef Q_OS_HAIKU
+static std::shared_ptr<BLooper> haikuWatchLooper()
+{
+    static QMutex                 mutex;
+    static std::weak_ptr<BLooper> sharedLooper;
+    const QMutexLocker            lock(&mutex);
+    if (auto looper = sharedLooper.lock())
+        return looper;
+
+    // All active watches share one thread blocked on the Haiku message port.
+    // Quit waits for the thread and destroys the BLooper.
+    auto looper = std::shared_ptr<BLooper>(new BLooper("QCA file watcher"), [](BLooper *loop) {
+        if (loop->IsLocked() || loop->Lock())
+            loop->Quit();
+    });
+    if (looper->Sem() < B_OK || !BMessenger(looper.get()).IsValid() || looper->Run() < B_OK)
+        return {};
+    sharedLooper = looper;
+    return looper;
+}
+
+class HaikuFileWatch : public QObject
+{
+    Q_OBJECT
+public:
+    HaikuFileWatch(const QString &path, QObject *parent)
+        : QObject(parent)
+        , filePath(QFile::encodeName(path))
+    {
+        const auto  directoryPath = QFile::encodeName(QFileInfo(path).absolutePath());
+        struct stat directory {};
+        if (::stat(directoryPath.constData(), &directory) != 0 || !S_ISDIR(directory.st_mode))
+            return;
+
+        looper = haikuWatchLooper();
+        if (!looper || !looper->Lock())
+            return;
+        looper->AddHandler(&handler);
+        // A directory watch survives replacement of the file at this path.
+        const node_ref directoryNode(directory.st_dev, directory.st_ino);
+        if (watch_node(&directoryNode, B_WATCH_DIRECTORY, &handler) == B_OK)
+            updateFile();
+        else
+            looper->RemoveHandler(&handler);
+        looper->Unlock();
+    }
+
+    ~HaikuFileWatch() override
+    {
+        if (looper && looper->Lock()) {
+            if (handler.Looper()) {
+                stop_watching(&handler);
+                looper->RemoveHandler(&handler);
+            }
+            looper->Unlock();
+        }
+    }
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    class NodeHandler : public BHandler
+    {
+    public:
+        explicit NodeHandler(HaikuFileWatch *watch)
+            : watch(watch)
+        {
+        }
+
+        void MessageReceived(BMessage *message) override
+        {
+            if (message->what == B_NODE_MONITOR)
+                watch->scheduleUpdate();
+            else
+                BHandler::MessageReceived(message);
+        }
+
+    private:
+        HaikuFileWatch *const watch;
+    };
+
+    void scheduleUpdate()
+    {
+        if (updatePending.exchange(true))
+            return;
+
+        // Deliver on the Qt thread and discard queued work when the watch is
+        // destroyed or retargeted.
+        QMetaObject::invokeMethod(
+            this,
+            [this] {
+                updatePending = false;
+                if (updateFile())
+                    emit changed();
+            },
+            Qt::QueuedConnection);
+    }
+
+    bool updateFile()
+    {
+        struct stat    current {};
+        const bool     exists = ::stat(filePath.constData(), &current) == 0;
+        const node_ref node(current.st_dev, current.st_ino);
+        if (watchingFile && (!exists || node != watchedNode)) {
+            watch_node(&watchedNode, B_STOP_WATCHING, &handler);
+            watchingFile = false;
+        }
+        if (exists && !watchingFile) {
+            watchingFile = watch_node(&node, B_WATCH_NAME | B_WATCH_STAT | B_WATCH_INTERIM_STAT, &handler) == B_OK;
+            watchedNode  = node;
+        }
+
+        const bool different = exists != fileExists ||
+            (exists &&
+             (current.st_dev != previous.st_dev || current.st_ino != previous.st_ino ||
+              current.st_size != previous.st_size || current.st_mtim.tv_sec != previous.st_mtim.tv_sec ||
+              current.st_mtim.tv_nsec != previous.st_mtim.tv_nsec ||
+              current.st_ctim.tv_sec != previous.st_ctim.tv_sec ||
+              current.st_ctim.tv_nsec != previous.st_ctim.tv_nsec));
+        fileExists = exists;
+        previous   = current;
+        return different;
+    }
+
+    const QByteArray         filePath;
+    NodeHandler              handler {this};
+    std::shared_ptr<BLooper> looper;
+    std::atomic<bool>        updatePending {false};
+    node_ref                 watchedNode;
+    struct stat              previous {};
+    bool                     fileExists   = false;
+    bool                     watchingFile = false;
+};
+#endif
+
 class FileWatch::Private : public QObject
 {
     Q_OBJECT
@@ -141,9 +285,7 @@ public:
     QString                  filePath; // absolute path of file, calculated by us
     bool                     fileExisted;
 #ifdef Q_OS_HAIKU
-    QTimer                   *pollTimer = nullptr;
-    QDateTime                 modified;
-    qint64                    fileSize = -1;
+    HaikuFileWatch *nativeWatcher = nullptr;
 #endif
 
     Private(FileWatch *_q)
@@ -158,30 +300,10 @@ public:
     {
         fileName = _fileName;
 #ifdef Q_OS_HAIKU
-        // The Qt backend on Haiku can miss file content changes. Poll metadata
-        // instead of registering a watcher that may never notify us.
-        if (fileName.isEmpty())
-            return;
-        const QFileInfo info(fileName);
-        filePath = info.absoluteFilePath();
-        fileExisted = info.exists();
-        modified = info.lastModified();
-        fileSize = info.size();
-        pollTimer = new QTimer(this);
-        connect(pollTimer, &QTimer::timeout, this, [this] {
-            const QFileInfo current(filePath);
-            const bool exists = current.exists();
-            const auto currentModified = current.lastModified();
-            const auto currentSize = current.size();
-            const bool changed = exists != fileExisted ||
-                (exists && (modified != currentModified || fileSize != currentSize));
-            fileExisted = exists;
-            modified = currentModified;
-            fileSize = currentSize;
-            if (changed)
-                emit q->changed();
-        });
-        pollTimer->start(500);
+        if (!fileName.isEmpty()) {
+            nativeWatcher = new HaikuFileWatch(QFileInfo(fileName).absoluteFilePath(), this);
+            connect(nativeWatcher, &HaikuFileWatch::changed, q, &FileWatch::changed);
+        }
         return;
 #endif
 
@@ -228,8 +350,8 @@ public:
     void stop()
     {
 #ifdef Q_OS_HAIKU
-        delete pollTimer;
-        pollTimer = nullptr;
+        delete nativeWatcher;
+        nativeWatcher = nullptr;
 #endif
         if (watcher) {
             delete watcher;

@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/portability.yml'
       - '.github/scripts/test-portability.sh'
+      - 'src/support/dirwatch.cpp'
+      - 'src/CMakeLists.txt'
+      - 'unittest/filewatchunittest/**'
   workflow_dispatch:
 
 permissions:
