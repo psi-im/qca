@@ -84,11 +84,11 @@ void VeloxUnitTest::sni_data()
 void VeloxUnitTest::sni()
 {
     QFETCH(QString, identity);
-    const auto hostName            = identity + QStringLiteral(".sni.qca.test");
-    const auto expectedCertificate = loadCertificate(identity);
-    const auto expectedKey         = loadPrivateKey(identity);
-    const auto defaultCertificate  = loadCertificate(QStringLiteral("default"));
-    const auto defaultKey          = loadPrivateKey(QStringLiteral("default"));
+    const QString hostName            = identity + QStringLiteral(".sni.qca.test");
+    const auto    expectedCertificate = loadCertificate(identity);
+    const auto    expectedKey         = loadPrivateKey(identity);
+    const auto    defaultCertificate  = loadCertificate(QStringLiteral("default"));
+    const auto    defaultKey          = loadPrivateKey(QStringLiteral("default"));
     QVERIFY(!expectedCertificate.isNull() && !expectedKey.isNull());
     QVERIFY(!defaultCertificate.isNull() && !defaultKey.isNull());
 
