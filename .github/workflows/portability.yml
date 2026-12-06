@@ -28,7 +28,7 @@ jobs:
           arch: x86_64
           copyback: false
           prepare: |
-            pkg install -y cmake ninja qt6-base pkgconf openssl git
+            pkg install -y cmake ninja qt6-base pkgconf openssl git ca_root_nss
           run: |
             sh .github/scripts/test-portability.sh
 
