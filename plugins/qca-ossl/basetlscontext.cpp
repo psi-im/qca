@@ -33,7 +33,9 @@
 #include <openssl/err.h>
 #include <openssl/srtp.h>
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 
 namespace opensslQCAPlugin {
 
@@ -461,6 +463,7 @@ void BaseOsslTLSContext::doResultsReady()
 
 int BaseOsslTLSContext::doConnect()
 {
+    ERR_clear_error();
     int ret = SSL_connect(ssl);
     if (ret < 0) {
         int x = SSL_get_error(ssl, ret);
@@ -477,6 +480,7 @@ int BaseOsslTLSContext::doConnect()
 
 int BaseOsslTLSContext::doAccept()
 {
+    ERR_clear_error();
     int ret = SSL_accept(ssl);
     if (ret < 0) {
         int x = SSL_get_error(ssl, ret);
@@ -497,6 +501,7 @@ int BaseOsslTLSContext::doAccept()
 
 int BaseOsslTLSContext::doHandshake()
 {
+    ERR_clear_error();
     int ret = SSL_do_handshake(ssl);
     if (ret < 0) {
         int x = SSL_get_error(ssl, ret);
@@ -611,7 +616,7 @@ int BaseOsslTLSContext::ssl_error_callback(const char *message, size_t len, void
 
 QString BaseOsslTLSContext::clientHelloHostName(SSL *ssl)
 {
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER) && defined(TLSEXT_TYPE_server_name)
+#ifdef HAVE_OPENSSL_CLIENT_HELLO_CB
     const unsigned char *extension       = nullptr;
     size_t               extensionLength = 0;
 
@@ -657,7 +662,7 @@ int BaseOsslTLSContext::ssl_client_hello_callback(SSL *ssl, int *alert, void *us
 {
     Q_UNUSED(alert);
 
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER) && defined(TLSEXT_TYPE_server_name)
+#ifdef HAVE_OPENSSL_CLIENT_HELLO_CB
     auto *tlsContext = static_cast<BaseOsslTLSContext *>(user_data);
     if (!tlsContext || !tlsContext->serv)
         return SSL_CLIENT_HELLO_SUCCESS;
@@ -694,10 +699,20 @@ int BaseOsslTLSContext::ssl_servername_callback(SSL *ssl, int *alert, void *user
     return tlsContext && !tlsContext->receivedHostName.isEmpty() ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
 }
 
-// Return the same wire-protocol names from OpenSSL and LibreSSL. The
-// latter has no SSL_CIPHER_standard_name(). Use the IANA suite IDs rather
-// than guessing from backend-specific aliases; unknown suites retain their
-// native names so they remain usable.
+static bool isTls13Cipher(const SSL_CIPHER *cipher)
+{
+#ifdef LIBRESSL_VERSION_NUMBER
+    // SSL_CIPHER_get_version() returns the same string for every LibreSSL
+    // cipher. Identify its TLS 1.3 suites by their IANA wire values.
+    const auto id = SSL_CIPHER_get_id(cipher) & 0xffff;
+    return id >= 0x1301 && id <= 0x1305;
+#else
+    return qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0;
+#endif
+}
+
+// LibreSSL has no SSL_CIPHER_standard_name(). Map its aliases by wire ID
+// and preserve the native name for any suite missing from the table.
 static const char *cipherStandardName(const SSL_CIPHER *cipher)
 {
     if (!cipher)
@@ -705,56 +720,93 @@ static const char *cipherStandardName(const SSL_CIPHER *cipher)
 #ifndef LIBRESSL_VERSION_NUMBER
     return SSL_CIPHER_standard_name(cipher);
 #else
-    switch (SSL_CIPHER_get_id(cipher) & 0xffff) {
-    case 0x002f: return "TLS_RSA_WITH_AES_128_CBC_SHA";
-    case 0x0035: return "TLS_RSA_WITH_AES_256_CBC_SHA";
-    case 0x0032: return "TLS_DHE_DSS_WITH_AES_128_CBC_SHA";
-    case 0x0033: return "TLS_DHE_RSA_WITH_AES_128_CBC_SHA";
-    case 0x0034: return "TLS_DH_anon_WITH_AES_128_CBC_SHA";
-    case 0x0038: return "TLS_DHE_DSS_WITH_AES_256_CBC_SHA";
-    case 0x0039: return "TLS_DHE_RSA_WITH_AES_256_CBC_SHA";
-    case 0x003a: return "TLS_DH_anon_WITH_AES_256_CBC_SHA";
-    case 0x003c: return "TLS_RSA_WITH_AES_128_CBC_SHA256";
-    case 0x003d: return "TLS_RSA_WITH_AES_256_CBC_SHA256";
-    case 0x0040: return "TLS_DHE_DSS_WITH_AES_128_CBC_SHA256";
-    case 0x0067: return "TLS_DHE_RSA_WITH_AES_128_CBC_SHA256";
-    case 0x006a: return "TLS_DHE_DSS_WITH_AES_256_CBC_SHA256";
-    case 0x006b: return "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256";
-    case 0x006c: return "TLS_DH_anon_WITH_AES_128_CBC_SHA256";
-    case 0x006d: return "TLS_DH_anon_WITH_AES_256_CBC_SHA256";
-    case 0x009c: return "TLS_RSA_WITH_AES_128_GCM_SHA256";
-    case 0x009d: return "TLS_RSA_WITH_AES_256_GCM_SHA384";
-    case 0x009e: return "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256";
-    case 0x009f: return "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384";
-    case 0x00a2: return "TLS_DHE_DSS_WITH_AES_128_GCM_SHA256";
-    case 0x00a3: return "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384";
-    case 0x00a6: return "TLS_DH_anon_WITH_AES_128_GCM_SHA256";
-    case 0x00a7: return "TLS_DH_anon_WITH_AES_256_GCM_SHA384";
-    case 0x1301: return "TLS_AES_128_GCM_SHA256";
-    case 0x1302: return "TLS_AES_256_GCM_SHA384";
-    case 0x1303: return "TLS_CHACHA20_POLY1305_SHA256";
-    case 0x1304: return "TLS_AES_128_CCM_SHA256";
-    case 0x1305: return "TLS_AES_128_CCM_8_SHA256";
-    case 0xc009: return "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA";
-    case 0xc00a: return "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA";
-    case 0xc013: return "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA";
-    case 0xc014: return "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA";
-    case 0xc018: return "TLS_ECDH_anon_WITH_AES_128_CBC_SHA";
-    case 0xc019: return "TLS_ECDH_anon_WITH_AES_256_CBC_SHA";
-    case 0xc023: return "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256";
-    case 0xc024: return "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384";
-    case 0xc027: return "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256";
-    case 0xc028: return "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384";
-    case 0xc02b: return "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256";
-    case 0xc02c: return "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384";
-    case 0xc02f: return "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
-    case 0xc030: return "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
-    case 0xcca8: return "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
-    case 0xcca9: return "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256";
-    case 0xccaa: return "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
-    default:
-        return SSL_CIPHER_get_name(cipher);
-    }
+    static constexpr struct
+    {
+        unsigned long id;
+        const char   *name;
+    } suites[] = {
+        {0x0001, "TLS_RSA_WITH_NULL_MD5"},
+        {0x0002, "TLS_RSA_WITH_NULL_SHA"},
+        {0x0004, "TLS_RSA_WITH_RC4_128_MD5"},
+        {0x0005, "TLS_RSA_WITH_RC4_128_SHA"},
+        {0x000a, "TLS_RSA_WITH_3DES_EDE_CBC_SHA"},
+        {0x0016, "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA"},
+        {0x0018, "TLS_DH_anon_WITH_RC4_128_MD5"},
+        {0x001b, "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA"},
+        {0x002f, "TLS_RSA_WITH_AES_128_CBC_SHA"},
+        {0x0032, "TLS_DHE_DSS_WITH_AES_128_CBC_SHA"},
+        {0x0033, "TLS_DHE_RSA_WITH_AES_128_CBC_SHA"},
+        {0x0034, "TLS_DH_anon_WITH_AES_128_CBC_SHA"},
+        {0x0035, "TLS_RSA_WITH_AES_256_CBC_SHA"},
+        {0x0038, "TLS_DHE_DSS_WITH_AES_256_CBC_SHA"},
+        {0x0039, "TLS_DHE_RSA_WITH_AES_256_CBC_SHA"},
+        {0x003a, "TLS_DH_anon_WITH_AES_256_CBC_SHA"},
+        {0x003b, "TLS_RSA_WITH_NULL_SHA256"},
+        {0x003c, "TLS_RSA_WITH_AES_128_CBC_SHA256"},
+        {0x003d, "TLS_RSA_WITH_AES_256_CBC_SHA256"},
+        {0x0040, "TLS_DHE_DSS_WITH_AES_128_CBC_SHA256"},
+        {0x0041, "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA"},
+        {0x0045, "TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA"},
+        {0x0046, "TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA"},
+        {0x0067, "TLS_DHE_RSA_WITH_AES_128_CBC_SHA256"},
+        {0x006a, "TLS_DHE_DSS_WITH_AES_256_CBC_SHA256"},
+        {0x006b, "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256"},
+        {0x006c, "TLS_DH_anon_WITH_AES_128_CBC_SHA256"},
+        {0x006d, "TLS_DH_anon_WITH_AES_256_CBC_SHA256"},
+        {0x0084, "TLS_RSA_WITH_CAMELLIA_256_CBC_SHA"},
+        {0x0088, "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA"},
+        {0x0089, "TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA"},
+        {0x009c, "TLS_RSA_WITH_AES_128_GCM_SHA256"},
+        {0x009d, "TLS_RSA_WITH_AES_256_GCM_SHA384"},
+        {0x009e, "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256"},
+        {0x009f, "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384"},
+        {0x00a2, "TLS_DHE_DSS_WITH_AES_128_GCM_SHA256"},
+        {0x00a3, "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384"},
+        {0x00a6, "TLS_DH_anon_WITH_AES_128_GCM_SHA256"},
+        {0x00a7, "TLS_DH_anon_WITH_AES_256_GCM_SHA384"},
+        {0x00ba, "TLS_RSA_WITH_CAMELLIA_128_CBC_SHA256"},
+        {0x00be, "TLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHA256"},
+        {0x00bf, "TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA256"},
+        {0x00c0, "TLS_RSA_WITH_CAMELLIA_256_CBC_SHA256"},
+        {0x00c4, "TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256"},
+        {0x00c5, "TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA256"},
+        {0x1301, "TLS_AES_128_GCM_SHA256"},
+        {0x1302, "TLS_AES_256_GCM_SHA384"},
+        {0x1303, "TLS_CHACHA20_POLY1305_SHA256"},
+        {0x1304, "TLS_AES_128_CCM_SHA256"},
+        {0x1305, "TLS_AES_128_CCM_8_SHA256"},
+        {0xc006, "TLS_ECDHE_ECDSA_WITH_NULL_SHA"},
+        {0xc007, "TLS_ECDHE_ECDSA_WITH_RC4_128_SHA"},
+        {0xc008, "TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA"},
+        {0xc009, "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA"},
+        {0xc00a, "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA"},
+        {0xc010, "TLS_ECDHE_RSA_WITH_NULL_SHA"},
+        {0xc011, "TLS_ECDHE_RSA_WITH_RC4_128_SHA"},
+        {0xc012, "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA"},
+        {0xc013, "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA"},
+        {0xc014, "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"},
+        {0xc015, "TLS_ECDH_anon_WITH_NULL_SHA"},
+        {0xc016, "TLS_ECDH_anon_WITH_RC4_128_SHA"},
+        {0xc017, "TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA"},
+        {0xc018, "TLS_ECDH_anon_WITH_AES_128_CBC_SHA"},
+        {0xc019, "TLS_ECDH_anon_WITH_AES_256_CBC_SHA"},
+        {0xc023, "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256"},
+        {0xc024, "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384"},
+        {0xc027, "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256"},
+        {0xc028, "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384"},
+        {0xc02b, "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"},
+        {0xc02c, "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"},
+        {0xc02f, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"},
+        {0xc030, "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"},
+        {0xcca8, "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"},
+        {0xcca9, "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"},
+        {0xccaa, "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256"},
+    };
+    const auto id    = SSL_CIPHER_get_id(cipher) & 0xffff;
+    const auto end   = std::end(suites);
+    const auto suite = std::lower_bound(
+        std::begin(suites), end, id, [](const auto &entry, unsigned long value) { return entry.id < value; });
+    return suite != end && suite->id == id ? suite->name : SSL_CIPHER_get_name(cipher);
 #endif
 }
 
@@ -763,7 +815,8 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
     SSL_CTX *ctx = nullptr;
 
     // most likely scenario first
-    if ((version >= TLS::TLS_vMIN && version <= TLS::TLS_vMAX) || version == TLS::TLS_v1) {
+    if ((version >= TLS::TLS_vMIN && version <= TLS::TLS_vMAX) ||
+        (version >= TLS::DTLS_vMIN && version <= TLS::DTLS_vMAX) || version == TLS::TLS_v1) {
         static struct
         {
             TLS::Version ver;
@@ -772,11 +825,10 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
             {TLS::TLS_v1, TLS1_VERSION},
             {TLS::TLS_v1_1, TLS1_1_VERSION},
             {TLS::TLS_v1_2, TLS1_2_VERSION},
-            {TLS::DTLS_v1, TLS1_1_VERSION},
-            {TLS::DTLS_v1_2, TLS1_2_VERSION},
-#ifdef TLS1_3_VERSION
+            {TLS::DTLS_v1, DTLS1_VERSION},
+            {TLS::DTLS_v1_2, DTLS1_2_VERSION},
+#if defined(TLS1_3_VERSION) && defined(HAVE_OPENSSL_SET_CIPHERSUITES)
             {TLS::TLS_v1_3, TLS1_3_VERSION},
-            {TLS::DTLS_v1_3, TLS1_3_VERSION},
 #endif
         };
         for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++) {
@@ -784,8 +836,12 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
                 auto method = (limits[i].ver >= TLS::DTLS_v1 && limits[i].ver <= TLS::DTLS_vMAX) ? DTLS_client_method()
                                                                                                  : TLS_client_method();
                 ctx         = SSL_CTX_new(method);
-                SSL_CTX_set_min_proto_version(ctx, limits[i].ssl_ver);
-                SSL_CTX_set_max_proto_version(ctx, limits[i].ssl_ver);
+                if (ctx &&
+                    (SSL_CTX_set_min_proto_version(ctx, limits[i].ssl_ver) != 1 ||
+                     SSL_CTX_set_max_proto_version(ctx, limits[i].ssl_ver) != 1)) {
+                    SSL_CTX_free(ctx);
+                    ctx = nullptr;
+                }
                 break;
             }
         }
@@ -795,8 +851,6 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
         // Here should be used TLS_client_method() but on Fedora
         // it doesn't return any SSL ciphers.
         ctx = SSL_CTX_new(SSLv3_client_method());
-        SSL_CTX_set_min_proto_version(ctx, SSL3_VERSION);
-        SSL_CTX_set_max_proto_version(ctx, SSL3_VERSION);
     }
 #endif
     else {
@@ -907,22 +961,27 @@ bool BaseOsslTLSContext::applyConstraints()
         return false;
     QByteArray  legacy, modern;
     QStringList matched;
-    const auto  append = [&](const SSL_CIPHER *cipher) {
-        const char *name  = SSL_CIPHER_get_name(cipher);
-        const bool  tls13 = qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0;
-        if (tls13 && type() == QLatin1String("dtls"))
-            return;
-        auto &list = tls13 ? modern : legacy;
+    const bool  datagram = type() == QLatin1String("dtls");
+#ifdef HAVE_OPENSSL_SET_CIPHERSUITES
+    const bool allowTls13 = !datagram;
+#else
+    const bool allowTls13 = false;
+#endif
+    const auto append = [&](const SSL_CIPHER *cipher) {
+        const bool tls13 = isTls13Cipher(cipher);
+        auto      &list  = tls13 ? modern : legacy;
         if (!list.isEmpty())
             list += ':';
-        list += tls13 ? cipherStandardName(cipher) : name;
+        list += tls13 ? cipherStandardName(cipher) : SSL_CIPHER_get_name(cipher);
     };
-    // Restrict OpenSSL's defaults; never lower its configured security level.
+    // Restrict the backend's defaults at its configured security level.
     STACK_OF(SSL_CIPHER) *available = SSL_CTX_get_ciphers(context);
     if (constraintSSF) {
         for (int i = 0; i < sk_SSL_CIPHER_num(available); ++i) {
             const auto *cipher = sk_SSL_CIPHER_value(available, i);
-            const int   bits   = SSL_CIPHER_get_bits(cipher, nullptr);
+            if (!allowTls13 && isTls13Cipher(cipher))
+                continue;
+            const int bits = SSL_CIPHER_get_bits(cipher, nullptr);
             if (bits >= constraintMin && (constraintMax == -1 || bits <= constraintMax))
                 append(cipher);
         }
@@ -932,7 +991,7 @@ bool BaseOsslTLSContext::applyConstraints()
             bool found = false;
             for (int i = 0; i < sk_SSL_CIPHER_num(available); ++i) {
                 const auto *cipher = sk_SSL_CIPHER_value(available, i);
-                if (type() == QLatin1String("dtls") && qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0)
+                if (!allowTls13 && isTls13Cipher(cipher))
                     continue;
                 const bool matches = requested == QLatin1String(SSL_CIPHER_get_name(cipher)) ||
                     requested == QLatin1String(cipherStandardName(cipher));
@@ -956,21 +1015,16 @@ bool BaseOsslTLSContext::applyConstraints()
         return false;
 
 #ifdef HAVE_OPENSSL_SET_CIPHERSUITES
-    if (type() != QLatin1String("dtls") && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
-        return false;
-#else
-    // Without a dedicated API we cannot enforce a TLS 1.3 allow-list.
-    if (!modern.isEmpty())
+    if (!datagram && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
         return false;
 #endif
     if (modern.isEmpty()) {
-        const int maximumVersion = type() == QLatin1String("dtls") ? DTLS1_2_VERSION : TLS1_2_VERSION;
+        const int maximumVersion = datagram ? DTLS1_2_VERSION : TLS1_2_VERSION;
         if (SSL_CTX_set_max_proto_version(context, maximumVersion) != 1)
             return false;
     }
 #ifdef TLS1_3_VERSION
-    if (type() != QLatin1String("dtls") && legacy.isEmpty()
-        && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
+    if (legacy.isEmpty() && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
         return false;
 #endif
     return true;
@@ -987,7 +1041,7 @@ bool BaseOsslTLSContext::init()
         return false;
     }
 
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER) && defined(TLSEXT_TYPE_server_name)
+#ifdef HAVE_OPENSSL_CLIENT_HELLO_CB
     if (serv) {
         SSL_CTX_set_client_hello_cb(context, &BaseOsslTLSContext::ssl_client_hello_callback, this);
         SSL_CTX_set_tlsext_servername_callback(context, &BaseOsslTLSContext::ssl_servername_callback);

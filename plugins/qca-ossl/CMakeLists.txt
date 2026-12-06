@@ -61,6 +61,15 @@ if(TARGET OpenSSL::SSL AND TARGET OpenSSL::Crypto)
     list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_SET_CIPHERSUITES)
   endif()
 
+  check_symbol_exists(SSL_CTX_set_client_hello_cb "openssl/ssl.h" HAVE_OPENSSL_CLIENT_HELLO_CB)
+  if(HAVE_OPENSSL_CLIENT_HELLO_CB)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_CLIENT_HELLO_CB)
+  endif()
+
+  if(BUILD_TESTS)
+    check_symbol_exists(LIBRESSL_VERSION_NUMBER "openssl/opensslv.h" QCA_OSSL_USES_LIBRESSL)
+  endif()
+
   cmake_pop_check_state()
 
   set(QCA_OSSL_SOURCES
