@@ -688,6 +688,70 @@ int BaseOsslTLSContext::ssl_servername_callback(SSL *ssl, int *alert, void *user
     return tlsContext && !tlsContext->receivedHostName.isEmpty() ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
 }
 
+// Return the same wire-protocol names from OpenSSL and LibreSSL. The
+// latter has no SSL_CIPHER_standard_name(). Use the IANA suite IDs rather
+// than guessing from backend-specific aliases; unknown suites retain their
+// native names so they remain usable.
+static const char *cipherStandardName(const SSL_CIPHER *cipher)
+{
+    if (!cipher)
+        return "";
+#ifndef LIBRESSL_VERSION_NUMBER
+    return SSL_CIPHER_standard_name(cipher);
+#else
+    switch (SSL_CIPHER_get_id(cipher) & 0xffff) {
+    case 0x002f: return "TLS_RSA_WITH_AES_128_CBC_SHA";
+    case 0x0035: return "TLS_RSA_WITH_AES_256_CBC_SHA";
+    case 0x0032: return "TLS_DHE_DSS_WITH_AES_128_CBC_SHA";
+    case 0x0033: return "TLS_DHE_RSA_WITH_AES_128_CBC_SHA";
+    case 0x0034: return "TLS_DH_anon_WITH_AES_128_CBC_SHA";
+    case 0x0038: return "TLS_DHE_DSS_WITH_AES_256_CBC_SHA";
+    case 0x0039: return "TLS_DHE_RSA_WITH_AES_256_CBC_SHA";
+    case 0x003a: return "TLS_DH_anon_WITH_AES_256_CBC_SHA";
+    case 0x003c: return "TLS_RSA_WITH_AES_128_CBC_SHA256";
+    case 0x003d: return "TLS_RSA_WITH_AES_256_CBC_SHA256";
+    case 0x0040: return "TLS_DHE_DSS_WITH_AES_128_CBC_SHA256";
+    case 0x0067: return "TLS_DHE_RSA_WITH_AES_128_CBC_SHA256";
+    case 0x006a: return "TLS_DHE_DSS_WITH_AES_256_CBC_SHA256";
+    case 0x006b: return "TLS_DHE_RSA_WITH_AES_256_CBC_SHA256";
+    case 0x006c: return "TLS_DH_anon_WITH_AES_128_CBC_SHA256";
+    case 0x006d: return "TLS_DH_anon_WITH_AES_256_CBC_SHA256";
+    case 0x009c: return "TLS_RSA_WITH_AES_128_GCM_SHA256";
+    case 0x009d: return "TLS_RSA_WITH_AES_256_GCM_SHA384";
+    case 0x009e: return "TLS_DHE_RSA_WITH_AES_128_GCM_SHA256";
+    case 0x009f: return "TLS_DHE_RSA_WITH_AES_256_GCM_SHA384";
+    case 0x00a2: return "TLS_DHE_DSS_WITH_AES_128_GCM_SHA256";
+    case 0x00a3: return "TLS_DHE_DSS_WITH_AES_256_GCM_SHA384";
+    case 0x00a6: return "TLS_DH_anon_WITH_AES_128_GCM_SHA256";
+    case 0x00a7: return "TLS_DH_anon_WITH_AES_256_GCM_SHA384";
+    case 0x1301: return "TLS_AES_128_GCM_SHA256";
+    case 0x1302: return "TLS_AES_256_GCM_SHA384";
+    case 0x1303: return "TLS_CHACHA20_POLY1305_SHA256";
+    case 0x1304: return "TLS_AES_128_CCM_SHA256";
+    case 0x1305: return "TLS_AES_128_CCM_8_SHA256";
+    case 0xc009: return "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA";
+    case 0xc00a: return "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA";
+    case 0xc013: return "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA";
+    case 0xc014: return "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA";
+    case 0xc018: return "TLS_ECDH_anon_WITH_AES_128_CBC_SHA";
+    case 0xc019: return "TLS_ECDH_anon_WITH_AES_256_CBC_SHA";
+    case 0xc023: return "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256";
+    case 0xc024: return "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384";
+    case 0xc027: return "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256";
+    case 0xc028: return "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384";
+    case 0xc02b: return "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256";
+    case 0xc02c: return "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384";
+    case 0xc02f: return "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+    case 0xc030: return "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
+    case 0xcca8: return "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+    case 0xcca9: return "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256";
+    case 0xccaa: return "TLS_DHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+    default:
+        return SSL_CIPHER_get_name(cipher);
+    }
+#endif
+}
+
 QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &version) const
 {
     SSL_CTX *ctx = nullptr;
@@ -747,11 +811,7 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
     QStringList cipherList;
     for (int i = 0; i < sk_SSL_CIPHER_num(sk); ++i) {
         const SSL_CIPHER *thisCipher = sk_SSL_CIPHER_value(sk, i);
-#ifndef LIBRESSL_VERSION_NUMBER
-        cipherList += QString::fromLatin1(SSL_CIPHER_standard_name(thisCipher));
-#else
-        cipherList += QString::fromLatin1(SSL_CIPHER_get_name(thisCipher));
-#endif
+        cipherList += QString::fromLatin1(cipherStandardName(thisCipher));
     }
     sk_SSL_CIPHER_free(sk);
 
@@ -795,11 +855,7 @@ TLSContext::SessionInfo BaseOsslTLSContext::sessionInfo() const
         sessInfo.version = TLS::TLS_v1_2;
     }
 
-#ifndef LIBRESSL_VERSION_NUMBER
-    sessInfo.cipherSuite = QString::fromLatin1(SSL_CIPHER_standard_name(SSL_get_current_cipher(ssl)));
-#else
-    sessInfo.cipherSuite = QString::fromLatin1(SSL_CIPHER_get_name(SSL_get_current_cipher(ssl)));
-#endif
+    sessInfo.cipherSuite = QString::fromLatin1(cipherStandardName(SSL_get_current_cipher(ssl)));
 
     sessInfo.cipherMaxBits = SSL_get_cipher_bits(ssl, &(sessInfo.cipherBits));
 
@@ -872,11 +928,8 @@ bool BaseOsslTLSContext::applyConstraints()
                 const auto *cipher = sk_SSL_CIPHER_value(available, i);
                 if (type() == QLatin1String("dtls") && qstrcmp(SSL_CIPHER_get_version(cipher), "TLSv1.3") == 0)
                     continue;
-                bool matches = requested == QLatin1String(SSL_CIPHER_get_name(cipher));
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
-                const char *standard = SSL_CIPHER_standard_name(cipher);
-                matches              = matches || (standard && requested == QLatin1String(standard));
-#endif
+                const bool matches = requested == QLatin1String(SSL_CIPHER_get_name(cipher)) ||
+                    requested == QLatin1String(cipherStandardName(cipher));
                 if (matches) {
                     if (!matched.contains(requested))
                         append(cipher);
