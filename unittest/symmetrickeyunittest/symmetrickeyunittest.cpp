@@ -36,13 +36,20 @@
 #include <unistd.h>
 
 static thread_local int randomReadsBeforeFailure = -1;
+static thread_local int randomFailureErrno = EAGAIN;
+static thread_local int randomInterruptions = 0;
 
 extern "C" Q_DECL_EXPORT ssize_t getrandom(void *buffer, size_t length, unsigned int flags)
 {
     // Affect only this test thread and requests made by the QCA provider.
+    if (flags == GRND_NONBLOCK && randomInterruptions > 0) {
+        --randomInterruptions;
+        errno = EINTR;
+        return -1;
+    }
     if (randomReadsBeforeFailure >= 0 && flags == GRND_NONBLOCK) {
         if (randomReadsBeforeFailure == 0) {
-            errno = EAGAIN;
+            errno = randomFailureErrno;
             return -1;
         }
         --randomReadsBeforeFailure;
@@ -225,6 +232,10 @@ void SymmetricKeyUnitTest::defaultRandom()
     QCOMPARE(QCA::globalRandomProvider(), QStringLiteral("default"));
 
     QCA::SecureArray bytes;
+#if defined(Q_OS_WIN) || defined(Q_OS_DARWIN) || defined(Q_OS_LINUX) || defined(Q_OS_FREEBSD) \
+    || defined(Q_OS_OPENBSD) || defined(Q_OS_HAIKU)
+    QVERIFY(QCA::haveSecureRandom());
+#endif
     if (!QCA::haveSecureRandom()) {
         QVERIFY(!QCA::Random::tryRandomArray(32, bytes));
         QVERIFY(bytes.isEmpty());
@@ -247,14 +258,29 @@ void SymmetricKeyUnitTest::systemRandomFailure()
         QVERIFY(QCA::isSupported("random", provider));
         QCA::Random rng(provider);
 
-        for (const int readsBeforeFailure : {0, 1}) {
-            QScopedValueRollback<int> injectFailure(randomReadsBeforeFailure, readsBeforeFailure);
-            QCA::SecureArray          bytes(32, 'x');
-            QVERIFY(!rng.tryNextBytes(32, bytes));
-            QVERIFY(bytes.isEmpty());
+        for (const int error : {EAGAIN, ENOSYS, EPERM}) {
+            QScopedValueRollback<int> injectError(randomFailureErrno, error);
+            for (const int readsBeforeFailure : {0, 1}) {
+                QScopedValueRollback<int> injectFailure(randomReadsBeforeFailure, readsBeforeFailure);
+                QCA::SecureArray          bytes(32, 'x');
+                QVERIFY(!rng.tryNextBytes(32, bytes));
+                QVERIFY(bytes.isEmpty());
+            }
         }
 
         QCA::SecureArray bytes;
+        {
+            QScopedValueRollback<int> interrupt(randomInterruptions, 2);
+            QVERIFY(rng.tryNextBytes(32, bytes));
+            QCOMPARE(bytes.size(), 32);
+            QCOMPARE(randomInterruptions, 0);
+        }
+        {
+            QScopedValueRollback<int> interrupt(randomInterruptions, 100);
+            QVERIFY(!rng.tryNextBytes(32, bytes));
+            QVERIFY(bytes.isEmpty());
+            QVERIFY(randomInterruptions > 0);
+        }
         QVERIFY(rng.tryNextBytes(32, bytes));
         QCOMPARE(bytes.size(), 32);
     }
