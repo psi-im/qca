@@ -67,6 +67,7 @@ private Q_SLOTS:
     void csr2();
     void cleanupTestCase();
     void unavailableCertificates();
+    void flatTextImportStatus();
 
 private:
     QCA::Initializer *m_init;
@@ -1302,6 +1303,37 @@ void CertUnitTest::csr2()
         }
     }
 }
+void CertUnitTest::flatTextImportStatus()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("cert", provider))
+        QSKIP("Certificate decoding not supported");
+
+    QFile fixture(QStringLiteral("certs/QcaTestRootCert.pem"));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    const QByteArray valid = fixture.readAll();
+    const QByteArray broken = "-----BEGIN CERTIFICATE-----\nnot a certificate\n";
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto fileName = dir.filePath(QStringLiteral("bundle.pem"));
+    QFile file(fileName);
+
+    const auto check = [&](const QByteArray &data, QCA::ConvertResult expected, int count) {
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(file.write(data), qint64(data.size()));
+        file.close();
+        QCA::ConvertResult status = QCA::ErrorFile;
+        const auto collection = QCA::CertificateCollection::fromFlatTextFile(fileName, &status, provider);
+        QCOMPARE(status, expected);
+        QCOMPARE(collection.certificates().size(), count);
+    };
+    check(valid, QCA::ConvertGood, 1);
+    check(broken + valid, QCA::ErrorDecode, 1);
+    check(valid + "\n" + broken, QCA::ErrorDecode, 1);
+    check(broken + "-----END CERTIFICATE-----\n", QCA::ErrorDecode, 0);
+    check("Comment only\n", QCA::ConvertGood, 0);
+}
+
 void CertUnitTest::unavailableCertificates()
 {
     QCA::Certificate cert;
