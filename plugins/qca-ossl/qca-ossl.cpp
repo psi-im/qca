@@ -2338,7 +2338,8 @@ class opensslProvider : public Provider
 public:
     bool openssl_initted;
 #ifdef OPENSSL_VERSION_MAJOR
-    OSSL_PROVIDER *legacyProvider = nullptr;
+    OSSL_PROVIDER *defaultProvider = nullptr;
+    OSSL_PROVIDER *legacyProvider  = nullptr;
 #endif
 
     opensslProvider()
@@ -2346,7 +2347,10 @@ public:
         openssl_initted = false;
 // OPENSSL_VERSION_MAJOR is only defined in openssl3
 #ifdef OPENSSL_VERSION_MAJOR
-        /* Load the legacy providers into the default (NULL) library context */
+        // Keep our own reference: another library may unload its default provider.
+        // Leave the application's default property query unchanged.
+        if (!EVP_default_properties_is_fips_enabled(nullptr))
+            defaultProvider = OSSL_PROVIDER_try_load(nullptr, "default", 1);
         legacyProvider = OSSL_PROVIDER_try_load(nullptr, "legacy", 1);
         s_legacyProviderAvailable = legacyProvider != nullptr;
 #else
@@ -2377,6 +2381,8 @@ public:
         // shut down the process-wide OpenSSL library.
         if (legacyProvider)
             OSSL_PROVIDER_unload(legacyProvider);
+        if (defaultProvider)
+            OSSL_PROVIDER_unload(defaultProvider);
 #endif
     }
 
