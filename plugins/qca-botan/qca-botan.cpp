@@ -179,12 +179,14 @@ public:
 
     void setup(const QCA::SymmetricKey &key) override
     {
-        // this often gets called with an empty key, because that is the default
-        // in the QCA MessageAuthenticationCode constructor. Botan doesn't like
-        // that happening.
-        if (key.size() > 0) {
-            m_hashObj->set_key((const Botan::byte *)key.data(), key.size());
-        }
+        // HMAC zero-pads short keys to the hash block size, so a single
+        // zero byte is equivalent to an empty key. Do not leave Botan unkeyed
+        // or accidentally retain the previous key on empty-key setup.
+        static const Botan::byte zero = 0;
+        if (key.isEmpty())
+            m_hashObj->set_key(&zero, 1);
+        else
+            m_hashObj->set_key(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
     }
 
     Context *clone() const override
