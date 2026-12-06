@@ -1565,7 +1565,7 @@ Validity MyCertContext::validate(const QList<CertContext *> &trusted,
     // verify!
     int ret = X509_verify_cert(ctx);
     int err = -1;
-    if (!ret)
+    if (ret != 1)
         err = X509_STORE_CTX_get_error(ctx);
 
     // cleanup
@@ -1577,7 +1577,7 @@ Validity MyCertContext::validate(const QList<CertContext *> &trusted,
     for (int n = 0; n < crl_list.count(); ++n)
         X509_CRL_free(crl_list[n]);
 
-    if (!ret)
+    if (ret != 1)
         return convert_verify_error(err);
 
     if (!usage_check(*cc, u))
@@ -1639,7 +1639,7 @@ Validity MyCertContext::validate_chain(const QList<CertContext *> &chain,
     // verify!
     int ret = X509_verify_cert(ctx);
     int err = -1;
-    if (!ret)
+    if (ret != 1)
         err = X509_STORE_CTX_get_error(ctx);
 
     // grab the chain, which may not be fully populated
@@ -1667,7 +1667,7 @@ Validity MyCertContext::validate_chain(const QList<CertContext *> &chain,
     for (int n = 0; n < crl_list.count(); ++n)
         X509_CRL_free(crl_list[n]);
 
-    if (!ret)
+    if (ret != 1)
         return convert_verify_error(err);
 
     if (!usage_check(*cc, u))

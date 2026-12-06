@@ -466,10 +466,12 @@ int BaseOsslTLSContext::doConnect()
         int x = SSL_get_error(ssl, ret);
         if (x == SSL_ERROR_WANT_CONNECT || x == SSL_ERROR_WANT_READ || x == SSL_ERROR_WANT_WRITE)
             return TryAgain;
-        else
-            return Bad;
-    } else if (ret == 0)
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
+    } else if (ret == 0) {
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
+        return Bad;
+    }
     return Good;
 }
 
@@ -484,10 +486,12 @@ int BaseOsslTLSContext::doAccept()
 #endif
         )
             return TryAgain;
-        else
-            return Bad;
-    } else if (ret == 0)
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
+    } else if (ret == 0) {
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
+        return Bad;
+    }
     return Good;
 }
 
@@ -498,10 +502,12 @@ int BaseOsslTLSContext::doHandshake()
         int x = SSL_get_error(ssl, ret);
         if (x == SSL_ERROR_WANT_READ || x == SSL_ERROR_WANT_WRITE)
             return TryAgain;
-        else
-            return Bad;
-    } else if (ret == 0)
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
+    } else if (ret == 0) {
+        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
+        return Bad;
+    }
     return Good;
 }
 
@@ -909,7 +915,7 @@ bool BaseOsslTLSContext::applyConstraints()
         auto &list = tls13 ? modern : legacy;
         if (!list.isEmpty())
             list += ':';
-        list += name;
+        list += tls13 ? cipherStandardName(cipher) : name;
     };
     // Restrict OpenSSL's defaults; never lower its configured security level.
     STACK_OF(SSL_CIPHER) *available = SSL_CTX_get_ciphers(context);
@@ -944,45 +950,28 @@ bool BaseOsslTLSContext::applyConstraints()
     }
     if (legacy.isEmpty() && modern.isEmpty())
         return false;
-#ifdef LIBRESSL_VERSION_NUMBER
-    // LibreSSL's cipher-list API also configures TLS 1.3. Explicitly exclude
-    // its default TLS 1.3 suites if the caller requested only legacy suites.
-    QByteArray suites = legacy;
-    if (!modern.isEmpty()) {
-        if (!suites.isEmpty())
-            suites += ':';
-        suites += modern;
-    } else {
-        suites += ":!TLSv1.3";
-    }
-    if (SSL_CTX_set_cipher_list(context, suites.constData()) != 1)
+    // A modern-only configuration does not need to replace the legacy list:
+    // the minimum protocol version makes it unreachable.
+    if (!legacy.isEmpty() && SSL_CTX_set_cipher_list(context, legacy.constData()) != 1)
         return false;
-    if (type() != QLatin1String("dtls")) {
-        if (modern.isEmpty() && SSL_CTX_set_max_proto_version(context, TLS1_2_VERSION) != 1)
-            return false;
-        if (legacy.isEmpty() && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
-            return false;
-    }
+
+#ifdef HAVE_OPENSSL_SET_CIPHERSUITES
+    if (type() != QLatin1String("dtls") && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
+        return false;
 #else
-    const int legacyResult = SSL_CTX_set_cipher_list(context, legacy.constData());
-    if (!legacy.isEmpty() && legacyResult != 1)
+    // Without a dedicated API we cannot enforce a TLS 1.3 allow-list.
+    if (!modern.isEmpty())
         return false;
-    if (legacy.isEmpty())
-        ERR_clear_error(); // OpenSSL reports no legacy match; TLS 1.3 may still be allowed.
-#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
-    // Empty explicitly disables TLS 1.3 suites, preventing bypass of a legacy-only list.
-    if (SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
-        return false;
+#endif
     if (modern.isEmpty()) {
-        // DTLS 1.3 also needs modern suites; keep legacy-only constraints on 1.2.
         const int maximumVersion = type() == QLatin1String("dtls") ? DTLS1_2_VERSION : TLS1_2_VERSION;
         if (SSL_CTX_set_max_proto_version(context, maximumVersion) != 1)
             return false;
     }
+#ifdef TLS1_3_VERSION
     if (type() != QLatin1String("dtls") && legacy.isEmpty()
         && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
         return false;
-#endif
 #endif
     return true;
 }
