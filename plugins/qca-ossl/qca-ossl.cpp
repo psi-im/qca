@@ -184,18 +184,18 @@ class opensslHashContext : public HashContext
 public:
     opensslHashContext(const EVP_MD *algorithm, Provider *p, const QString &type)
         : HashContext(p, type)
+        , m_algorithm(algorithm)
+        , m_context(EVP_MD_CTX_new())
     {
-        m_algorithm = algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_DigestInit(m_context, m_algorithm);
+        clear();
     }
 
     opensslHashContext(const opensslHashContext &other)
         : HashContext(other)
+        , m_algorithm(other.m_algorithm)
+        , m_context(EVP_MD_CTX_new())
     {
-        m_algorithm = other.m_algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_MD_CTX_copy_ex(m_context, other.m_context);
+        m_ready = other.m_ready && m_context && EVP_MD_CTX_copy_ex(m_context, other.m_context) == 1;
     }
 
     ~opensslHashContext() override
@@ -205,21 +205,29 @@ public:
 
     void clear() override
     {
-        EVP_MD_CTX_free(m_context);
-        m_context = EVP_MD_CTX_new();
-        EVP_DigestInit(m_context, m_algorithm);
+        m_ready = m_context && m_algorithm && EVP_DigestInit_ex(m_context, m_algorithm, nullptr) == 1;
     }
 
     void update(const MemoryRegion &a) override
     {
-        EVP_DigestUpdate(m_context, (unsigned char *)a.data(), a.size());
+        if (m_ready && a.size() != 0)
+            m_ready = EVP_DigestUpdate(m_context, a.constData(), a.size()) == 1;
     }
 
     MemoryRegion final() override
     {
-        SecureArray a(EVP_MD_size(m_algorithm));
-        EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-        return a;
+        if (!m_ready)
+            return {};
+        m_ready = false;
+        const int size = EVP_MD_size(m_algorithm);
+        if (size <= 0)
+            return {};
+        SecureArray  result(size);
+        unsigned int actual = 0;
+        if (EVP_DigestFinal_ex(m_context, reinterpret_cast<unsigned char *>(result.data()), &actual) != 1 ||
+            actual != static_cast<unsigned int>(size))
+            return {};
+        return result;
     }
 
     Provider::Context *clone() const override
@@ -227,9 +235,10 @@ public:
         return new opensslHashContext(*this);
     }
 
-protected:
+private:
     const EVP_MD *m_algorithm;
     EVP_MD_CTX   *m_context;
+    bool          m_ready = false;
 };
 
 class opensslPbkdf1Context : public KDFContext
@@ -238,24 +247,8 @@ class opensslPbkdf1Context : public KDFContext
 public:
     opensslPbkdf1Context(const EVP_MD *algorithm, Provider *p, const QString &type)
         : KDFContext(p, type)
+        , m_algorithm(algorithm)
     {
-        Q_ASSERT(s_legacyProviderAvailable);
-        m_algorithm = algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_DigestInit(m_context, m_algorithm);
-    }
-
-    opensslPbkdf1Context(const opensslPbkdf1Context &other)
-        : KDFContext(other)
-    {
-        m_algorithm = other.m_algorithm;
-        m_context   = EVP_MD_CTX_new();
-        EVP_MD_CTX_copy(m_context, other.m_context);
-    }
-
-    ~opensslPbkdf1Context() override
-    {
-        EVP_MD_CTX_free(m_context);
     }
 
     Provider::Context *clone() const override
@@ -268,48 +261,9 @@ public:
                          unsigned int                keyLength,
                          unsigned int                iterationCount) override
     {
-        /* from RFC2898:
-           Steps:
-
-           1. If dkLen > 16 for MD2 and MD5, or dkLen > 20 for SHA-1, output
-           "derived key too long" and stop.
-        */
-        if (keyLength > (unsigned int)EVP_MD_size(m_algorithm)) {
-            std::cout << "derived key too long" << std::endl;
-            return SymmetricKey();
-        }
-
-        /*
-          2. Apply the underlying hash function Hash for c iterations to the
-          concatenation of the password P and the salt S, then extract
-          the first dkLen octets to produce a derived key DK:
-
-          T_1 = Hash (P || S) ,
-          T_2 = Hash (T_1) ,
-          ...
-          T_c = Hash (T_{c-1}) ,
-          DK = Tc<0..dkLen-1>
-        */
-        // calculate T_1
-        EVP_DigestUpdate(m_context, (unsigned char *)secret.data(), secret.size());
-        EVP_DigestUpdate(m_context, (unsigned char *)salt.data(), salt.size());
-        SecureArray a(EVP_MD_size(m_algorithm));
-        EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-
-        // calculate T_2 up to T_c
-        for (unsigned int i = 2; i <= iterationCount; ++i) {
-            EVP_DigestInit(m_context, m_algorithm);
-            EVP_DigestUpdate(m_context, (unsigned char *)a.data(), a.size());
-            EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-        }
-
-        // shrink a to become DK, of the required length
-        a.resize(keyLength);
-
-        /*
-          3. Output the derived key DK.
-        */
-        return a;
+        if (!iterationCount)
+            return {};
+        return derive(secret, salt, keyLength, iterationCount, 0, nullptr);
     }
 
     SymmetricKey makeKey(const SecureArray          &secret,
@@ -318,62 +272,54 @@ public:
                          int                         msecInterval,
                          unsigned int               *iterationCount) override
     {
-        Q_ASSERT(iterationCount != nullptr);
-        QElapsedTimer timer;
-
-        /* from RFC2898:
-           Steps:
-
-           1. If dkLen > 16 for MD2 and MD5, or dkLen > 20 for SHA-1, output
-           "derived key too long" and stop.
-        */
-        if (keyLength > (unsigned int)EVP_MD_size(m_algorithm)) {
-            std::cout << "derived key too long" << std::endl;
-            return SymmetricKey();
-        }
-
-        /*
-          2. Apply the underlying hash function Hash for M milliseconds
-          to the concatenation of the password P and the salt S, incrementing c,
-          then extract the first dkLen octets to produce a derived key DK:
-
-          time from M to 0
-          T_1 = Hash (P || S) ,
-          T_2 = Hash (T_1) ,
-          ...
-          T_c = Hash (T_{c-1}) ,
-          when time = 0: stop,
-          DK = Tc<0..dkLen-1>
-        */
-        // calculate T_1
-        EVP_DigestUpdate(m_context, (unsigned char *)secret.data(), secret.size());
-        EVP_DigestUpdate(m_context, (unsigned char *)salt.data(), salt.size());
-        SecureArray a(EVP_MD_size(m_algorithm));
-        EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-
-        // calculate T_2 up to T_c
-        *iterationCount = 2 - 1; // <- Have to remove 1, unless it computes one
-        timer.start();           // ^  time more than the base function
-                                 // ^  with the same iterationCount
-        while (timer.elapsed() < msecInterval) {
-            EVP_DigestInit(m_context, m_algorithm);
-            EVP_DigestUpdate(m_context, (unsigned char *)a.data(), a.size());
-            EVP_DigestFinal(m_context, (unsigned char *)a.data(), nullptr);
-            ++(*iterationCount);
-        }
-
-        // shrink a to become DK, of the required length
-        a.resize(keyLength);
-
-        /*
-          3. Output the derived key DK.
-        */
-        return a;
+        if (!iterationCount)
+            return {};
+        *iterationCount = 0;
+        return derive(secret, salt, keyLength, std::numeric_limits<unsigned int>::max(), msecInterval, iterationCount);
     }
 
-protected:
+private:
+    SymmetricKey derive(const SecureArray &secret, const InitializationVector &salt, unsigned int keyLength,
+                        unsigned int limit, int msecInterval, unsigned int *measuredCount) const
+    {
+        const int size = m_algorithm ? EVP_MD_size(m_algorithm) : 0;
+        if (size <= 0 || !keyLength || keyLength > static_cast<unsigned int>(size))
+            return {};
+
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+        if (!ctx)
+            return {};
+        SecureArray  digest(size);
+        unsigned int actual = 0;
+        const auto finish = [&] {
+            return EVP_DigestFinal_ex(ctx.get(), reinterpret_cast<unsigned char *>(digest.data()), &actual) == 1 &&
+                actual == static_cast<unsigned int>(size);
+        };
+
+        if (EVP_DigestInit_ex(ctx.get(), m_algorithm, nullptr) != 1 ||
+            (!secret.isEmpty() && EVP_DigestUpdate(ctx.get(), secret.constData(), secret.size()) != 1) ||
+            (!salt.isEmpty() && EVP_DigestUpdate(ctx.get(), salt.constData(), salt.size()) != 1) ||
+            !finish())
+            return {};
+
+        QElapsedTimer timer;
+        if (measuredCount)
+            timer.start();
+        unsigned int count = 1;
+        while (count < limit && (!measuredCount || timer.elapsed() < msecInterval)) {
+            if (EVP_DigestInit_ex(ctx.get(), m_algorithm, nullptr) != 1 ||
+                EVP_DigestUpdate(ctx.get(), digest.constData(), digest.size()) != 1 || !finish())
+                return {};
+            ++count;
+        }
+
+        if (measuredCount)
+            *measuredCount = count;
+        digest.resize(static_cast<int>(keyLength));
+        return digest;
+    }
+
     const EVP_MD *m_algorithm;
-    EVP_MD_CTX   *m_context;
 };
 
 class opensslPbkdf2Context : public KDFContext
@@ -467,10 +413,10 @@ public:
                          const InitializationVector &info,
                          unsigned int                keyLength) override
     {
-#ifdef OPENSSL_IS_BORINGSSL
         if (keyLength == 0 || keyLength > 255 * SHA256_DIGEST_LENGTH)
             return {};
-        SecureArray out(keyLength);
+        SecureArray out(static_cast<int>(keyLength));
+#ifdef OPENSSL_IS_BORINGSSL
         if (::HKDF(reinterpret_cast<unsigned char *>(out.data()),
                    out.size(),
                    EVP_sha256(),
@@ -482,53 +428,20 @@ public:
                    info.size()) != 1)
             return {};
 #else
-        SecureArray out(keyLength);
-#ifdef EVP_PKEY_HKDF
-        EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
-        EVP_PKEY_derive_init(pctx);
-        EVP_PKEY_CTX_set_hkdf_md(pctx, EVP_sha256());
-        EVP_PKEY_CTX_set1_hkdf_salt(pctx, (const unsigned char *)salt.data(), int(salt.size()));
-        EVP_PKEY_CTX_set1_hkdf_key(pctx, (const unsigned char *)secret.data(), int(secret.size()));
-        EVP_PKEY_CTX_add1_hkdf_info(pctx, (const unsigned char *)info.data(), int(info.size()));
-        size_t outlen = out.size();
-        EVP_PKEY_derive(pctx, reinterpret_cast<unsigned char *>(out.data()), &outlen);
-        EVP_PKEY_CTX_free(pctx);
-#else
-        unsigned char  prk[EVP_MAX_MD_SIZE];
-        unsigned char *ret;
-        unsigned int   prk_len;
-        HMAC(EVP_sha256(),
-             salt.data(),
-             salt.size(),
-             reinterpret_cast<const unsigned char *>(secret.data()),
-             secret.size(),
-             prk,
-             &prk_len);
-        HMAC_CTX      hmac;
-        unsigned char prev[EVP_MAX_MD_SIZE];
-        size_t        done_len = 0;
-        size_t        dig_len  = EVP_MD_size(EVP_sha256());
-        size_t        n        = out.size() / dig_len;
-        if (out.size() % dig_len)
-            ++n;
-        HMAC_CTX_init(&hmac);
-        HMAC_Init_ex(&hmac, prk, prk_len, EVP_sha256(), nullptr);
-        for (unsigned int i = 1; i <= n; ++i) {
-            const unsigned char ctr = i;
-            if (i > 1) {
-                HMAC_Init_ex(&hmac, nullptr, 0, nullptr, nullptr);
-                HMAC_Update(&hmac, prev, dig_len);
-            }
-            HMAC_Update(&hmac, reinterpret_cast<const unsigned char *>(info.data()), info.size());
-            HMAC_Update(&hmac, &ctr, 1);
-            HMAC_Final(&hmac, prev, nullptr);
-            size_t copy_len = (done_len + dig_len > out.size()) ? out.size() - done_len : dig_len;
-            memcpy(reinterpret_cast<unsigned char *>(out.data()) + done_len, prev, copy_len);
-            done_len += copy_len;
-        }
-        HMAC_CTX_cleanup(&hmac);
-        OPENSSL_cleanse(prk, sizeof prk);
-#endif
+        std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> ctx(
+            EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr), EVP_PKEY_CTX_free);
+        const auto *keyData = reinterpret_cast<const unsigned char *>(secret.isEmpty() ? "" : secret.constData());
+        const auto *saltData = reinterpret_cast<const unsigned char *>(salt.isEmpty() ? "" : salt.constData());
+        size_t outlen = static_cast<size_t>(out.size());
+        if (!ctx || EVP_PKEY_derive_init(ctx.get()) != 1 ||
+            EVP_PKEY_CTX_set_hkdf_md(ctx.get(), EVP_sha256()) != 1 ||
+            EVP_PKEY_CTX_set1_hkdf_salt(ctx.get(), saltData, salt.size()) != 1 ||
+            EVP_PKEY_CTX_set1_hkdf_key(ctx.get(), keyData, secret.size()) != 1 ||
+            (!info.isEmpty() && EVP_PKEY_CTX_add1_hkdf_info(
+                ctx.get(), reinterpret_cast<const unsigned char *>(info.constData()), info.size()) != 1) ||
+            EVP_PKEY_derive(ctx.get(), reinterpret_cast<unsigned char *>(out.data()), &outlen) != 1 ||
+            outlen != static_cast<size_t>(out.size()))
+            return {};
 #endif
         return out;
     }
@@ -696,7 +609,8 @@ public:
             return;
         }
 #else
-        if (HMAC_Init_ex(m_context, key.data(), static_cast<int>(key.size()), m_algorithm, nullptr) != 1) {
+        if (HMAC_Init_ex(m_context, key.isEmpty() ? "" : key.constData(), static_cast<int>(key.size()),
+                         m_algorithm, nullptr) != 1) {
             HMAC_CTX_reset(m_context);
             return;
         }
