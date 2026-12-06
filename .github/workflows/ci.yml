@@ -400,7 +400,16 @@ jobs:
               for binary in kdfunittest saslchannelbindingunittest; do
                 exe="$(find "$PWD/build" -type f -name "$binary" -print -quit)"
                 if [[ -n "$exe" ]]; then
-                  (cd "$PWD/build/bin" && lldb --batch -o "settings set target.disable-aslr false" -o run -k "thread backtrace all" -- "$exe") || true
+                  # LLDB is a system executable: DYLD_* may be stripped by SIP.
+                  # Set the inferior's environment explicitly, including CTest's
+                  # plugin path, or these tests silently skip the crypto providers.
+                  (
+                    cd "$GITHUB_WORKSPACE/build/bin"
+                    lldb --batch \
+                      -o "settings set target.disable-aslr false" \
+                      -o "settings set target.env-vars QCA_PLUGIN_PATH=$GITHUB_WORKSPACE/build/lib/qca3-qt6 DYLD_FRAMEWORK_PATH=$QT_ROOT_DIR/lib DYLD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/lib QT_FORCE_STDERR_LOGGING=1" \
+                      -o run -k "thread backtrace all" -k "image list" -- "$exe"
+                  ) || true
                 fi
               done
             fi
