@@ -10,19 +10,36 @@ ccache --version
 ccache --max-size=250M
 ccache --zero-stats
 trap 'ccache --show-stats || true' 0
-# OpenBSD's base system uses LibreSSL. Do not accidentally select OpenSSL
-# from /usr/local, even if another package installs it as a dependency.
+# On OpenBSD test the base-system LibreSSL and the packaged OpenSSL
+# separately. Never let CMake silently select the other implementation.
+backend=${1:-libressl}
 if [ "$(uname -s)" = OpenBSD ]; then
-    grep -E '^#[[:space:]]*define[[:space:]]+LIBRESSL_VERSION_NUMBER' /usr/include/openssl/opensslv.h
-    set -- /usr/lib/libssl.so.*
+    case "$backend" in
+        libressl)
+            include=/usr/include
+            lib=/usr/lib
+            grep -E '^#[[:space:]]*define[[:space:]]+LIBRESSL_VERSION_NUMBER' "$include/openssl/opensslv.h"
+            ;;
+        openssl)
+            include=/usr/local/include/eopenssl35
+            lib=/usr/local/lib/eopenssl35
+            test -f "$include/openssl/opensslv.h"
+            if grep -q LIBRESSL_VERSION_NUMBER "$include/openssl/opensslv.h"; then
+                exit 1
+            fi
+            /usr/local/bin/eopenssl35 version
+            ;;
+        *) exit 1 ;;
+    esac
+    set -- "$lib"/libssl.so.*
     test "$#" = 1
     test -f "$1"
     ssl="$1"
-    set -- /usr/lib/libcrypto.so.*
+    set -- "$lib"/libcrypto.so.*
     test "$#" = 1
     test -f "$1"
-    set -- -DOPENSSL_ROOT_DIR=/usr -DOPENSSL_INCLUDE_DIR=/usr/include \
-        "-DOPENSSL_SSL_LIBRARY=$ssl" "-DOPENSSL_CRYPTO_LIBRARY=$1"
+    set -- "-DOPENSSL_INCLUDE_DIR=$include" "-DOPENSSL_SSL_LIBRARY=$ssl" \
+        "-DOPENSSL_CRYPTO_LIBRARY=$1" "-DCMAKE_BUILD_RPATH=$lib"
 else
     set --
 fi
@@ -37,9 +54,11 @@ test -n "$plugin"
 if [ "$(uname -s)" = OpenBSD ]; then
     ldd "$plugin" > build-portability/ossl-ldd.txt
     cat build-portability/ossl-ldd.txt
-    grep -F /usr/lib/libssl.so. build-portability/ossl-ldd.txt
-    grep -F /usr/lib/libcrypto.so. build-portability/ossl-ldd.txt
-    if grep -E '/usr/local/lib/lib(ssl|crypto)\.so' build-portability/ossl-ldd.txt; then
+    grep -F "$lib/libssl.so." build-portability/ossl-ldd.txt
+    grep -F "$lib/libcrypto.so." build-portability/ossl-ldd.txt
+    # Reject mixed crypto runtimes in the provider's dependency tree.
+    if grep -E '/(usr/)?(local/)?lib/(eopenssl[0-9]+/)?lib(ssl|crypto)\.so\.' build-portability/ossl-ldd.txt |
+        grep -Fv "$lib/"; then
         exit 1
     fi
 fi

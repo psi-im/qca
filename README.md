@@ -30,8 +30,8 @@ QCA3 brings a common C++ cryptographic API to a broad range of operating systems
 | Windows | x86-64, Qt 5 / Qt 6 | SDKs and CI; native CNG, Crypt32 and Schannel providers, including OpenSSL-free configurations |
 | macOS | Intel and Apple Silicon, Qt 6 | SDKs for both architectures; Intel CI |
 | Android | ARM64, x86 and x86-64, Qt 6 | SDKs; Android emulator testing and native platform cryptography |
-| FreeBSD | x86-64, Qt 6 | Native build and test coverage in the portability workflow; qualification in progress |
-| OpenBSD | x86-64, Qt 6 | Native build and test coverage with base-system LibreSSL; qualification in progress |
+| FreeBSD | x86-64, Qt 6 | Native build and test coverage in the portability workflow |
+| OpenBSD | x86-64, Qt 6 | Native build and test coverage with base-system LibreSSL and packaged OpenSSL; qualification in progress |
 | Haiku | x86-64, Qt 6 | Native build and test coverage in the portability workflow; qualification in progress |
 
 [Release downloads](https://github.com/psi-im/qca/releases) · [Build and test CI](https://github.com/psi-im/qca/actions/workflows/ci.yml) · [BSD and Haiku portability CI](https://github.com/psi-im/qca/actions/workflows/portability.yml)
