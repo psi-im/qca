@@ -55,10 +55,16 @@ namespace QCA {
 
    Source of random numbers.
 
-   QCA provides a built in source of random numbers, which
-   can be accessed through this class. You can also use
-   an alternative random number source, by implementing
-   another provider.
+   The built-in default provider obtains cryptographic random bytes from
+   a native operating-system source. The implementation and availability
+   of this source depend on the target platform and build configuration;
+   successful requests also depend on the running operating system.
+   If the source is unavailable or fails, the default provider returns
+   failure rather than substituting a non-cryptographic generator.
+   Other providers may supply their own random number source; its security
+   and availability depend on that provider's implementation.
+
+   \sa haveSecureRandom()
 
    The normal use of this class is expected to be through the
    static members - randomChar(), randomInt() and randomArray().

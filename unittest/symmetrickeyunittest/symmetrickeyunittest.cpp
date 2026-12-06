@@ -27,7 +27,7 @@
 #include <QtCrypto>
 #include <qcaprovider.h>
 
-#ifdef QCA_TEST_BORINGSSL
+#ifdef QCA_TEST_GETRANDOM
 #include <QScopedValueRollback>
 
 #include <cerrno>
@@ -65,7 +65,8 @@ private Q_SLOTS:
     void cleanupTestCase();
     void test1();
     void randomFailure();
-#ifdef QCA_TEST_BORINGSSL
+    void defaultRandom();
+#ifdef QCA_TEST_GETRANDOM
     void systemRandomFailure();
 #endif
     void weakKey_data();
@@ -213,23 +214,50 @@ void SymmetricKeyUnitTest::randomFailure()
     QVERIFY(QCA::InitializationVector(16).isEmpty());
 }
 
-#ifdef QCA_TEST_BORINGSSL
-void SymmetricKeyUnitTest::systemRandomFailure()
+void SymmetricKeyUnitTest::defaultRandom()
 {
-    const QString provider = QStringLiteral("qca-ossl");
-    QVERIFY(QCA::isSupported("random", provider));
-    QCA::Random rng(provider);
-
-    for (const int readsBeforeFailure : {0, 1}) {
-        QScopedValueRollback<int> injectFailure(randomReadsBeforeFailure, readsBeforeFailure);
-        QCA::SecureArray          bytes(32, 'x');
-        QVERIFY(!rng.tryNextBytes(32, bytes));
-        QVERIFY(bytes.isEmpty());
-    }
+    const auto original = QCA::globalRandomProvider();
+    struct RestoreProvider {
+        QString name;
+        ~RestoreProvider() { QCA::setGlobalRandomProvider(name); }
+    } restore {original};
+    QCA::setGlobalRandomProvider(QStringLiteral("default"));
+    QCOMPARE(QCA::globalRandomProvider(), QStringLiteral("default"));
 
     QCA::SecureArray bytes;
-    QVERIFY(rng.tryNextBytes(32, bytes));
-    QCOMPARE(bytes.size(), 32);
+    if (!QCA::haveSecureRandom()) {
+        QVERIFY(!QCA::Random::tryRandomArray(32, bytes));
+        QVERIFY(bytes.isEmpty());
+        return;
+    }
+    for (int size : {1, 32, 257, 65536}) {
+        QVERIFY(QCA::Random::tryRandomArray(size, bytes));
+        QCOMPARE(bytes.size(), size);
+    }
+}
+
+#ifdef QCA_TEST_GETRANDOM
+void SymmetricKeyUnitTest::systemRandomFailure()
+{
+    QStringList providers {QStringLiteral("default")};
+#ifdef QCA_TEST_BORINGSSL
+    providers << QStringLiteral("qca-ossl");
+#endif
+    for (const auto &provider : providers) {
+        QVERIFY(QCA::isSupported("random", provider));
+        QCA::Random rng(provider);
+
+        for (const int readsBeforeFailure : {0, 1}) {
+            QScopedValueRollback<int> injectFailure(randomReadsBeforeFailure, readsBeforeFailure);
+            QCA::SecureArray          bytes(32, 'x');
+            QVERIFY(!rng.tryNextBytes(32, bytes));
+            QVERIFY(bytes.isEmpty());
+        }
+
+        QCA::SecureArray bytes;
+        QVERIFY(rng.tryNextBytes(32, bytes));
+        QCOMPARE(bytes.size(), 32);
+    }
 }
 #endif
 
