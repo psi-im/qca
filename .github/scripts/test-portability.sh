@@ -2,6 +2,14 @@
 # SPDX-License-Identifier: BSD-3-Clause
 set -eu
 uname -a
+export CCACHE_DIR="$PWD/.portability-ccache"
+export CCACHE_BASEDIR="$PWD"
+# Hash compiler contents rather than VM-specific installation timestamps.
+export CCACHE_COMPILERCHECK=content
+ccache --version
+ccache --max-size=250M
+ccache --zero-stats
+trap 'ccache --show-stats || true' 0
 # OpenBSD's base system uses LibreSSL. Do not accidentally select OpenSSL
 # from /usr/local, even if another package installs it as a dependency.
 if [ "$(uname -s)" = OpenBSD ]; then
@@ -20,6 +28,7 @@ else
 fi
 cmake -S . -B build-portability -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON \
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     -DBUILD_SHARED_LIBS=ON -DBUILD_PLUGINS=ossl \
     -DBUILD_OSSL_STATIC_PROVIDER=OFF -DBUILD_TOOLS=ON -DBUILD_TESTS=ON "$@"
 cmake --build build-portability --parallel 2
