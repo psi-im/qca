@@ -213,12 +213,15 @@ QCA_EXPORT bool haveSecureMemory();
 /**
    Test if secure random is available
 
-   Reports whether the selected global provider is a non-default provider
-   (as before), or the default provider has a native operating-system
-   random backend. This is a capability check, not a guarantee that a
-   particular request succeeds. Use Random::tryRandomArray() or the other
-   checked methods to detect failures. The default provider never falls
-   back to a non-cryptographic generator.
+   For the default provider, the result depends on the target platform
+   and the native operating-system random backend available at build time.
+   A true result indicates backend availability in the build, not that
+   the running operating system can satisfy a particular request.
+   For non-default providers, the historical provider-selection check
+   is retained; this function does not assess their cryptographic strength.
+   Use Random::tryRandomArray() or the other checked methods to detect
+   runtime failures. The default provider never falls back to a
+   non-cryptographic generator.
 
   \return true if a secure random source is configured
 */
