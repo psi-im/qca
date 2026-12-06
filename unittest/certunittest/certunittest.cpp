@@ -879,7 +879,7 @@ void CertUnitTest::generatedSignatures()
     verify.start(openssl, {QStringLiteral("req"), QStringLiteral("-in"), QStringLiteral("request.pem"),
                            QStringLiteral("-noout"), QStringLiteral("-verify")});
     QVERIFY(verify.waitForFinished());
-    const auto requestDiagnostics = verify.readAllStandardError() + verify.readAllStandardOutput();
+    const QByteArray requestDiagnostics = verify.readAllStandardError() + verify.readAllStandardOutput();
     QVERIFY2(verify.exitStatus() == QProcess::NormalExit && verify.exitCode() == 0
                  && requestDiagnostics.contains("verify OK"), requestDiagnostics.constData());
 }
