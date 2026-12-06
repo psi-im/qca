@@ -1827,7 +1827,7 @@ MyCAContext::MyCAContext(const MyCAContext &from)
     : CAContext(from)
     , caCert(from.caCert)
 {
-    privateKey = static_cast<MyPKeyContext *>(from.privateKey->clone());
+    privateKey = from.privateKey ? static_cast<MyPKeyContext *>(from.privateKey->clone()) : nullptr;
 }
 
 MyCAContext::~MyCAContext()
@@ -1837,6 +1837,8 @@ MyCAContext::~MyCAContext()
 
 CertContext *MyCAContext::certificate() const
 {
+    if (!caCert.cert || !privateKey)
+        return nullptr;
     MyCertContext *cert = new MyCertContext(provider());
 
     cert->fromX509(caCert.cert);
@@ -1860,10 +1862,21 @@ CRLContext *MyCAContext::createCRL(const QDateTime &nextUpdate) const
 
 void MyCAContext::setup(const CertContext &cert, const PKeyContext &priv)
 {
-    caCert = static_cast<const MyCertContext &>(cert).item;
+    caCert.reset();
     delete privateKey;
     privateKey = nullptr;
-    privateKey = static_cast<MyPKeyContext *>(priv.clone());
+
+    const auto *nativeCert = dynamic_cast<const MyCertContext *>(&cert);
+    const auto *nativeKey  = dynamic_cast<const MyPKeyContext *>(&priv);
+    if (!nativeCert || !nativeCert->item.cert || !nativeKey || !nativeKey->key() || !nativeKey->get_pkey()
+        || X509_check_private_key(nativeCert->item.cert, nativeKey->get_pkey()) != 1) {
+        qWarning("qca-ossl: CA setup requires a matching native certificate and private key");
+        return;
+    }
+
+    privateKey = static_cast<MyPKeyContext *>(nativeKey->clone());
+    if (privateKey && privateKey->get_pkey())
+        caCert = nativeCert->item;
 }
 
 CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &notValidAfter) const
@@ -1871,6 +1884,9 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     MyCertContext          *cert  = nullptr;
     const EVP_MD           *md    = nullptr;
     X509                   *x     = nullptr;
+    const auto             *nativeRequest = dynamic_cast<const MyCSRContext *>(&req);
+    if (!nativeRequest || !nativeRequest->item.req || !req.props())
+        return nullptr;
     const CertContextProps &props = *req.props();
     CertificateOptions      subjectOpts;
     X509_NAME              *subjectName = nullptr;
@@ -1887,6 +1903,10 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     const auto *nativeKey = dynamic_cast<const MyPKeyContext *>(subjectKey.get());
     if (!nativeKey || !nativeKey->get_pkey())
         return nullptr;
+    if (X509_REQ_verify(nativeRequest->item.req, nativeKey->get_pkey()) != 1) {
+        qWarning("qca-ossl: cannot sign a certificate request with an invalid signature");
+        return nullptr;
+    }
 
     cert = new MyCertContext(provider());
 
@@ -1895,6 +1915,11 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
 
     // create
     x = X509_new();
+    if (!x) {
+        X509_NAME_free(subjectName);
+        delete cert;
+        return nullptr;
+    }
     X509_set_version(x, 2);
 
     // serial
@@ -1953,7 +1978,7 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
         X509_EXTENSION_free(ex);
     }
 
-    if (!X509_sign(x, privateKey->get_pkey(), md)) {
+    if (X509_sign(x, privateKey->get_pkey(), md) <= 0) {
         X509_free(x);
         delete cert;
         return nullptr;

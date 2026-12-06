@@ -24,6 +24,8 @@
  */
 
 #include <QFile>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QtCrypto>
@@ -815,7 +817,13 @@ void CertUnitTest::generatedSignatures()
     QVERIFY(!ca.isNull());
     QVERIFY(ca.signatureAlgorithm() == QCA::EMSA3_SHA256);
 
-    const QCA::CertificateRequest request(options, key, provider);
+    QCOMPARE(ca.subjectKeyId().size(), 20);
+    const auto subjectKey = QCA::KeyGenerator().createRSA(2048, 65537, provider);
+    QVERIFY(!subjectKey.isNull());
+    info.replace(QCA::CommonName, QStringLiteral("Signing regression leaf"));
+    options.setInfo(info);
+    options.setAsUser();
+    const QCA::CertificateRequest request(options, subjectKey, provider);
     QVERIFY(!request.isNull());
     QVERIFY(request.signatureAlgorithm() == QCA::EMSA3_SHA256);
 
@@ -823,6 +831,57 @@ void CertUnitTest::generatedSignatures()
     const auto signedCertificate = authority.signRequest(request, now.addDays(1));
     QVERIFY(!signedCertificate.isNull());
     QVERIFY(signedCertificate.signatureAlgorithm() == QCA::EMSA3_SHA256);
+    QCOMPARE(signedCertificate.subjectKeyId().size(), 20);
+    QCA::CertificateCollection trust;
+    trust.addCertificate(ca);
+    QCOMPARE(signedCertificate.validate(trust, QCA::CertificateCollection()), QCA::ValidityGood);
+
+    const QCA::CertificateAuthority mismatched(ca, subjectKey, provider);
+    QVERIFY(mismatched.certificate().isNull());
+    const QCA::CertificateAuthority copied(mismatched);
+    QVERIFY(copied.certificate().isNull());
+    QVERIFY(copied.signRequest(request, now.addDays(1)).isNull());
+
+    auto badDer = request.toDER();
+    QVERIFY(!badDer.isEmpty());
+    badDer[badDer.size() - 1] = char(badDer.at(badDer.size() - 1) ^ 1);
+    const auto badRequest = QCA::CertificateRequest::fromDER(badDer, nullptr, provider);
+    QVERIFY(badRequest.isNull() || authority.signRequest(badRequest, now.addDays(1)).isNull());
+
+    // Independently verify the generated signatures under an OpenSSL
+    // authentication level that rejects SHA-1 certificate signatures.
+    // This optional CLI check does not add a dependency to other providers.
+    const auto openssl = QStandardPaths::findExecutable(QStringLiteral("openssl"));
+    if (openssl.isEmpty())
+        return;
+    QProcess version;
+    version.start(openssl, { QStringLiteral("version") });
+    if (!version.waitForFinished() || !version.readAllStandardOutput().startsWith("OpenSSL "))
+        return;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto save = [&](const QString &name, const QString &pem) {
+        QFile file(dir.filePath(name));
+        const auto bytes = pem.toLatin1();
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(save(QStringLiteral("ca.pem"), ca.toPEM()));
+    QVERIFY(save(QStringLiteral("leaf.pem"), signedCertificate.toPEM()));
+    QVERIFY(save(QStringLiteral("request.pem"), request.toPEM()));
+    QProcess verify;
+    verify.setWorkingDirectory(dir.path());
+    verify.start(openssl, {QStringLiteral("verify"), QStringLiteral("-check_ss_sig"), QStringLiteral("-auth_level"),
+                           QStringLiteral("2"), QStringLiteral("-CAfile"), QStringLiteral("ca.pem"),
+                           QStringLiteral("leaf.pem")});
+    QVERIFY(verify.waitForFinished());
+    const auto diagnostics = verify.readAllStandardError();
+    QVERIFY2(verify.exitStatus() == QProcess::NormalExit && verify.exitCode() == 0, diagnostics.constData());
+    verify.start(openssl, {QStringLiteral("req"), QStringLiteral("-in"), QStringLiteral("request.pem"),
+                           QStringLiteral("-noout"), QStringLiteral("-verify")});
+    QVERIFY(verify.waitForFinished());
+    const auto requestDiagnostics = verify.readAllStandardError() + verify.readAllStandardOutput();
+    QVERIFY2(verify.exitStatus() == QProcess::NormalExit && verify.exitCode() == 0
+                 && requestDiagnostics.contains("verify OK"), requestDiagnostics.constData());
 }
 
 void CertUnitTest::ecdsaSha512SignatureAlgorithm()
