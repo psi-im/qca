@@ -59,6 +59,7 @@ private Q_SLOTS:
     void checkServerCerts();
     void altNames76();
     void sha256cert();
+    void generatedSignatures();
     void ecdsaSha512SignatureAlgorithm();
     void rsaPssSignatureAlgorithm();
     void crl();
@@ -789,6 +790,38 @@ void CertUnitTest::sha256cert()
             QVERIFY(signatureAlgorithm.digest == QCA::SignatureDigest::SHA256);
         }
     }
+}
+
+void CertUnitTest::generatedSignatures()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported(QStringList{ QStringLiteral("cert"), QStringLiteral("csr"), QStringLiteral("ca"),
+                                      QStringLiteral("pkey"), QStringLiteral("rsa") }, provider))
+        QSKIP("Certificate generation not supported");
+
+    const auto key = QCA::KeyGenerator().createRSA(2048, 65537, provider);
+    QVERIFY(!key.isNull());
+
+    QCA::CertificateOptions options;
+    QCA::CertificateInfo info;
+    info.insert(QCA::CommonName, QStringLiteral("Signing regression"));
+    options.setInfo(info);
+    options.setSerialNumber(QCA::BigInteger(1));
+    const auto now = QDateTime::currentDateTimeUtc();
+    options.setValidityPeriod(now.addSecs(-60), now.addDays(1));
+    options.setAsCA();
+    const QCA::Certificate ca(options, key, provider);
+    QVERIFY(!ca.isNull());
+    QVERIFY(ca.signatureAlgorithm() == QCA::EMSA3_SHA256);
+
+    const QCA::CertificateRequest request(options, key, provider);
+    QVERIFY(!request.isNull());
+    QVERIFY(request.signatureAlgorithm() == QCA::EMSA3_SHA256);
+
+    const QCA::CertificateAuthority authority(ca, key, provider);
+    const auto signedCertificate = authority.signRequest(request, now.addDays(1));
+    QVERIFY(!signedCertificate.isNull());
+    QVERIFY(signedCertificate.signatureAlgorithm() == QCA::EMSA3_SHA256);
 }
 
 void CertUnitTest::ecdsaSha512SignatureAlgorithm()

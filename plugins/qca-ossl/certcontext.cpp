@@ -1124,19 +1124,22 @@ bool MyCertContext::createSelfSigned(const CertificateOptions &opts, const PKeyC
         else
                 constraints = find_constraints(priv, opts.constraints());*/
 
-    EVP_PKEY       *pk = static_cast<const MyPKeyContext *>(&priv)->get_pkey();
+    const auto *native = dynamic_cast<const MyPKeyContext *>(&priv);
+    if (!native || !native->key() || !native->get_pkey())
+        return false;
+    EVP_PKEY       *pk = native->get_pkey();
     X509_EXTENSION *ex;
 
     const EVP_MD *md;
-    if (priv.key()->type() == PKey::RSA)
-        md = EVP_sha1();
-    else if (priv.key()->type() == PKey::DSA)
-        md = EVP_sha1();
+    if (priv.key()->type() == PKey::RSA || priv.key()->type() == PKey::DSA)
+        md = EVP_sha256();
     else
         return false;
 
     // create
     X509 *x = X509_new();
+    if (!x)
+        return false;
     X509_set_version(x, 2);
 
     // serial
@@ -1203,7 +1206,10 @@ bool MyCertContext::createSelfSigned(const CertificateOptions &opts, const PKeyC
     }
 
     // finished
-    X509_sign(x, pk, md);
+    if (X509_sign(x, pk, md) <= 0) {
+        X509_free(x);
+        return false;
+    }
 
     item.cert = x;
     make_props();
@@ -1870,10 +1876,10 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
     X509_NAME              *subjectName = nullptr;
     X509_EXTENSION         *ex          = nullptr;
 
-    if (privateKey->key()->type() == PKey::RSA)
-        md = EVP_sha1();
-    else if (privateKey->key()->type() == PKey::DSA)
-        md = EVP_sha1();
+    if (!privateKey || !privateKey->key() || !caCert.cert)
+        return nullptr;
+    if (privateKey->key()->type() == PKey::RSA || privateKey->key()->type() == PKey::DSA)
+        md = EVP_sha256();
     else
         return nullptr;
 
@@ -2042,19 +2048,22 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
         else
                 constraints = find_constraints(priv, opts.constraints());*/
 
-    EVP_PKEY       *pk = static_cast<const MyPKeyContext *>(&priv)->get_pkey();
+    const auto *native = dynamic_cast<const MyPKeyContext *>(&priv);
+    if (!native || !native->key() || !native->get_pkey())
+        return false;
+    EVP_PKEY       *pk = native->get_pkey();
     X509_EXTENSION *ex;
 
     const EVP_MD *md;
-    if (priv.key()->type() == PKey::RSA)
-        md = EVP_sha1();
-    else if (priv.key()->type() == PKey::DSA)
-        md = EVP_sha1();
+    if (priv.key()->type() == PKey::RSA || priv.key()->type() == PKey::DSA)
+        md = EVP_sha256();
     else
         return false;
 
     // create
     X509_REQ *x = X509_REQ_new();
+    if (!x)
+        return false;
 
     // public key
     X509_REQ_set_pubkey(x, pk);
@@ -2101,7 +2110,10 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
     sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
 
     // finished
-    X509_REQ_sign(x, pk, md);
+    if (X509_REQ_sign(x, pk, md) <= 0) {
+        X509_REQ_free(x);
+        return false;
+    }
 
     item.req = x;
     make_props();
