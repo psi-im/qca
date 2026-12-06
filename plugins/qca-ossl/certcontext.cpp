@@ -423,6 +423,8 @@ static QDateTime ASN1_UTCTIME_QDateTime(const ASN1_UTCTIME *asn1_tm)
 
 static X509_EXTENSION *new_subject_key_id(X509 *cert)
 {
+    // BoringSSL's main libcrypto omits the config-based X509V3_EXT_conf_nid.
+    // The typed digest and extension APIs are available in all supported backends.
     // RFC 5280 method 1 hashes the contents of the subjectPublicKey BIT STRING.
     unsigned char digest[EVP_MAX_MD_SIZE];
     unsigned int  length = 0;
