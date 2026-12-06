@@ -2441,43 +2441,6 @@ void CRL::change(CRLContext *c)
 //----------------------------------------------------------------------------
 // Store
 //----------------------------------------------------------------------------
-// CRL / X509 CRL
-// CERTIFICATE / X509 CERTIFICATE
-static QString readNextPem(QTextStream *ts, bool *isCRL)
-{
-    QString pem;
-    bool    crl   = false;
-    bool    found = false;
-    bool    done  = false;
-    while (!ts->atEnd()) {
-        const QString line = ts->readLine();
-        if (!found) {
-            if (line.startsWith(QLatin1String("-----BEGIN "))) {
-                if (line.contains(QLatin1String("CERTIFICATE"))) {
-                    found = true;
-                    pem += line + QLatin1Char('\n');
-                    crl = false;
-                } else if (line.contains(QLatin1String("CRL"))) {
-                    found = true;
-                    pem += line + QLatin1Char('\n');
-                    crl = true;
-                }
-            }
-        } else {
-            pem += line + QLatin1Char('\n');
-            if (line.startsWith(QLatin1String("-----END "))) {
-                done = true;
-                break;
-            }
-        }
-    }
-    if (!done)
-        return QString();
-    if (isCRL)
-        *isCRL = crl;
-    return pem;
-}
-
 class CertificateCollection::Private : public QSharedData
 {
 public:
@@ -2616,25 +2579,53 @@ CertificateCollection::fromFlatTextFile(const QString &fileName, ConvertResult *
     }
 
     CertificateCollection certs;
-    QTextStream           ts(&f);
-    while (true) {
-        bool    isCRL = false;
-        QString pem   = readNextPem(&ts, &isCRL);
-        if (pem.isNull())
-            break;
-        if (isCRL) {
-            CRL c = CRL::fromPEM(pem, nullptr, provider);
-            if (!c.isNull())
-                certs.addCRL(c);
-        } else {
-            Certificate c = Certificate::fromPEM(pem, nullptr, provider);
-            if (!c.isNull())
-                certs.addCertificate(c);
+    QTextStream ts(&f);
+    QString pem;
+    QString endMarker;
+    bool isCRL = false;
+    bool failed = false;
+    while (!ts.atEnd()) {
+        const QString line = ts.readLine().trimmed();
+        if (line.startsWith(QLatin1String("-----BEGIN "))) {
+            // Recover at the next PEM block instead of swallowing valid entries
+            // after an unterminated or malformed block.
+            failed |= !pem.isEmpty();
+            pem.clear();
+            endMarker.clear();
+            const auto label = line.mid(11, line.size() - 16);
+            isCRL = label == QLatin1String("CRL") || label == QLatin1String("X509 CRL");
+            if (line.endsWith(QLatin1String("-----")) &&
+                (isCRL || label == QLatin1String("CERTIFICATE") || label == QLatin1String("X509 CERTIFICATE") ||
+                 label == QLatin1String("TRUSTED CERTIFICATE"))) {
+                pem = line + QLatin1Char('\n');
+                endMarker = QStringLiteral("-----END ") + label + QStringLiteral("-----");
+            }
+        } else if (!pem.isEmpty()) {
+            pem += line + QLatin1Char('\n');
+            if (!line.startsWith(QLatin1String("-----END ")))
+                continue;
+            if (line != endMarker) {
+                failed = true;
+            } else if (isCRL) {
+                const auto crl = CRL::fromPEM(pem, nullptr, provider);
+                if (crl.isNull())
+                    failed = true;
+                else
+                    certs.addCRL(crl);
+            } else {
+                const auto certificate = Certificate::fromPEM(pem, nullptr, provider);
+                if (certificate.isNull())
+                    failed = true;
+                else
+                    certs.addCertificate(certificate);
+            }
+            pem.clear();
         }
     }
-
+    failed |= !pem.isEmpty();
     if (result)
-        *result = ConvertGood;
+        *result = f.error() != QFileDevice::NoError || ts.status() != QTextStream::Ok
+            ? ErrorFile : (failed ? ErrorDecode : ConvertGood);
 
     return certs;
 }

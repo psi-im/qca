@@ -832,6 +832,12 @@ public:
        (according to the Direction that was set in the constructor or in
        setup() ) and returned.
 
+       \warning For authenticated decryption (GCM/CCM), data returned by
+       update() can be unauthenticated until final() succeeds. Do not expose
+       or act on it before checking ok() after final(). For bounded inputs,
+       process() returns an empty result on failure instead of returning
+       partial output.
+
        \param a the array of data to encrypt / decrypt
     */
     MemoryRegion update(const MemoryRegion &a) override;
