@@ -20,6 +20,24 @@ Current development (not yet in the v3.3.0 release): provider-independent Argon2
 
 DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP are outside QCA's scope. The available operations depend on the provider, platform and version. Applications should query QCA capabilities at runtime and handle unsupported operations explicitly. See the [Windows provider audit](docs/wincrypto-audit.md) and [native DH limitations](plugins/qca-wincrypto/DH.md).
 
+## Platforms — one Qt crypto API, from desktop to mobile
+
+QCA3 brings a common C++ cryptographic API to a broad range of operating systems, with native cryptographic backends where available. Build from source or use the published packages and SDKs.
+
+| Platform | Architecture / Qt | Availability |
+| --- | --- | --- |
+| Linux | x86-64, Qt 5 / Qt 6 | Source builds and CI; selected Debian and Ubuntu packages |
+| Windows | x86-64, Qt 5 / Qt 6 | SDKs and CI; native CNG, Crypt32 and Schannel providers, including OpenSSL-free configurations |
+| macOS | Intel and Apple Silicon, Qt 6 | SDKs for both architectures; Intel CI |
+| Android | ARM64, x86 and x86-64, Qt 6 | SDKs; Android emulator testing and native platform cryptography |
+| FreeBSD | x86-64, Qt 6 | Native build and test coverage in the portability workflow; qualification in progress |
+| OpenBSD | x86-64, Qt 6 | Native build and test coverage with base-system LibreSSL; qualification in progress |
+| Haiku | x86-64, Qt 6 | Native build and test coverage in the portability workflow; qualification in progress |
+
+[Release downloads](https://github.com/psi-im/qca/releases) · [Build and test CI](https://github.com/psi-im/qca/actions/workflows/ci.yml) · [BSD and Haiku portability CI](https://github.com/psi-im/qca/actions/workflows/portability.yml)
+
+The matrix describes tested or targeted configurations, not exclusive architecture or operating-system requirements. BSD and Haiku are currently source-build targets, not published SDKs. Provider availability and supported cryptographic operations vary by platform.
+
 ## QCA 3 vs QCA 2
 
 QCA3 deliberately uses a distinct ABI major and separate library, headers, tools, CMake packages, pkg-config files and plugin installation paths. QCA 2 and QCA 3 can be installed side by side. Rebuild applications and providers against the intended ABI; do not mix QCA2 and QCA3 provider binaries. Qt's major version is independent of QCA's major version.
