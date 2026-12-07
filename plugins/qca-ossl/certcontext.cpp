@@ -28,6 +28,7 @@
 
 #include <QDebug>
 
+#include <openssl/rand.h>
 #include <openssl/rsa.h>
 
 #include <limits>
@@ -1889,114 +1890,77 @@ void MyCAContext::setup(const CertContext &cert, const PKeyContext &priv)
 
 CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &notValidAfter) const
 {
-    MyCertContext          *cert  = nullptr;
-    const EVP_MD           *md    = nullptr;
-    X509                   *x     = nullptr;
-    const auto             *nativeRequest = dynamic_cast<const MyCSRContext *>(&req);
+    const auto *nativeRequest = dynamic_cast<const MyCSRContext *>(&req);
     if (!nativeRequest || !nativeRequest->item.req || !req.props())
         return nullptr;
     const CertContextProps &props = *req.props();
-    CertificateOptions      subjectOpts;
-    X509_NAME              *subjectName = nullptr;
-    X509_EXTENSION         *ex          = nullptr;
-
     if (!privateKey || !privateKey->key() || !caCert.cert)
         return nullptr;
-    if (privateKey->key()->type() == PKey::RSA || privateKey->key()->type() == PKey::DSA)
-        md = EVP_sha256();
-    else
+    if (privateKey->key()->type() != PKey::RSA && privateKey->key()->type() != PKey::DSA)
         return nullptr;
 
-    // Verify and issue using the exact public key encoded in the CSR.
-    // Avoid exporting and reconstructing the key through QCA's key types.
-    const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> subjectKey(
-        X509_REQ_get_pubkey(nativeRequest->item.req), EVP_PKEY_free);
+    X509_REQ *request = nativeRequest->item.req;
+    const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> subjectKey(X509_REQ_get_pubkey(request), EVP_PKEY_free);
     if (!subjectKey)
         return nullptr;
-    if (X509_REQ_verify(nativeRequest->item.req, subjectKey.get()) != 1) {
+    if (X509_REQ_verify(request, subjectKey.get()) != 1) {
         qWarning("qca-ossl: cannot sign a certificate request with an invalid signature");
         return nullptr;
     }
 
-    cert = new MyCertContext(provider());
+    // A PKCS#10 request has no certificate serial number. Generate a
+    // positive, nonzero, at most 20-octet serial using the issuing backend.
+    unsigned char serial[20];
+    if (RAND_bytes(serial, sizeof(serial)) != 1) {
+        qWarning("qca-ossl: cannot generate a certificate serial number");
+        return nullptr;
+    }
+    serial[0] = (serial[0] & 0x7f) | 0x40;
+    const std::unique_ptr<BIGNUM, decltype(&BN_free)> bn(BN_bin2bn(serial, sizeof(serial), nullptr), BN_free);
+    const std::unique_ptr<X509, decltype(&X509_free)> x(X509_new(), X509_free);
+    const auto now = QDateTime::currentDateTimeUtc();
+    if (!x || !bn || !notValidAfter.isValid() || notValidAfter <= now ||
+        X509_set_version(x.get(), 2) != 1 ||
+        !BN_to_ASN1_INTEGER(bn.get(), X509_get_serialNumber(x.get())) ||
+        !ASN1_TIME_set(X509_getm_notBefore(x.get()), now.toSecsSinceEpoch()) ||
+        !ASN1_TIME_set(X509_getm_notAfter(x.get()), notValidAfter.toSecsSinceEpoch()) ||
+        X509_set_pubkey(x.get(), subjectKey.get()) != 1 ||
+        X509_set_subject_name(x.get(), X509_REQ_get_subject_name(request)) != 1 ||
+        X509_set_issuer_name(x.get(), X509_get_subject_name(caCert.cert)) != 1) {
+        qWarning("qca-ossl: cannot initialize the issued certificate");
+        return nullptr;
+    }
 
+    const auto addExtension = [&](X509_EXTENSION *extension, bool required) {
+        const std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> ex(extension, X509_EXTENSION_free);
+        return ex ? X509_add_ext(x.get(), ex.get(), -1) == 1 : !required;
+    };
+    CertificateOptions subjectOpts;
     subjectOpts.setInfoOrdered(props.subject);
-    subjectName = new_cert_name(subjectOpts.info());
-
-    // create
-    x = X509_new();
-    if (!x) {
-        X509_NAME_free(subjectName);
-        delete cert;
+    const auto info = subjectOpts.info();
+    bool hasAltName = false, hasKeyUsage = false, hasExtendedKeyUsage = false;
+    for (auto it = info.cbegin(); it != info.cend(); ++it)
+        hasAltName |= it.key().section() == CertificateInfoType::AlternativeName && !it.value().isEmpty();
+    for (const auto &constraint : props.constraints) {
+        hasKeyUsage |= constraint.section() == ConstraintType::KeyUsage;
+        hasExtendedKeyUsage |= constraint.section() == ConstraintType::ExtendedKeyUsage;
+    }
+    if (!addExtension(new_subject_key_id(x.get()), true) ||
+        !addExtension(new_basic_constraints(props.isCA, props.pathLimit), true) ||
+        !addExtension(new_cert_subject_alt_name(info), hasAltName) ||
+        !addExtension(new_cert_key_usage(props.constraints), hasKeyUsage) ||
+        !addExtension(new_cert_ext_key_usage(props.constraints), hasExtendedKeyUsage) ||
+        !addExtension(new_cert_policies(props.policies), !props.policies.isEmpty())) {
+        qWarning("qca-ossl: cannot initialize issued certificate extensions");
         return nullptr;
     }
-    X509_set_version(x, 2);
-
-    // serial
-    BIGNUM *bn = bi2bn(props.serial);
-    BN_to_ASN1_INTEGER(bn, X509_get_serialNumber(x));
-    BN_free(bn);
-
-    // validity period
-    ASN1_TIME_set(X509_getm_notBefore(x), QDateTime::currentDateTimeUtc().toSecsSinceEpoch());
-    ASN1_TIME_set(X509_getm_notAfter(x), notValidAfter.toSecsSinceEpoch());
-
-    X509_set_pubkey(x, subjectKey.get());
-    X509_set_subject_name(x, subjectName);
-    X509_NAME_free(subjectName);
-    X509_set_issuer_name(x, X509_get_subject_name(caCert.cert));
-
-    // subject key id
-    ex = new_subject_key_id(x);
-    {
-        X509_add_ext(x, ex, -1);
-        X509_EXTENSION_free(ex);
-    }
-
-    // CA mode
-    ex = new_basic_constraints(props.isCA, props.pathLimit);
-    if (ex) {
-        X509_add_ext(x, ex, -1);
-        X509_EXTENSION_free(ex);
-    }
-
-    // subject alt name
-    ex = new_cert_subject_alt_name(subjectOpts.info());
-    if (ex) {
-        X509_add_ext(x, ex, -1);
-        X509_EXTENSION_free(ex);
-    }
-
-    // key usage
-    ex = new_cert_key_usage(props.constraints);
-    if (ex) {
-        X509_add_ext(x, ex, -1);
-        X509_EXTENSION_free(ex);
-    }
-
-    // extended key usage
-    ex = new_cert_ext_key_usage(props.constraints);
-    if (ex) {
-        X509_add_ext(x, ex, -1);
-        X509_EXTENSION_free(ex);
-    }
-
-    // policies
-    ex = new_cert_policies(props.policies);
-    if (ex) {
-        X509_add_ext(x, ex, -1);
-        X509_EXTENSION_free(ex);
-    }
-
-    if (X509_sign(x, privateKey->get_pkey(), md) <= 0) {
-        X509_free(x);
-        delete cert;
+    if (X509_sign(x.get(), privateKey->get_pkey(), EVP_sha256()) <= 0) {
+        qWarning("qca-ossl: cannot sign the issued certificate");
         return nullptr;
     }
-
-    cert->fromX509(x);
-    X509_free(x);
-    return cert;
+    auto cert = std::make_unique<MyCertContext>(provider());
+    cert->fromX509(x.get());
+    return cert.release();
 }
 
 CRLContext *

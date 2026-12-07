@@ -832,13 +832,20 @@ void CertUnitTest::generatedSignatures()
     QVERIFY(!signedCertificate.isNull());
     QVERIFY(signedCertificate.signatureAlgorithm() == QCA::EMSA3_SHA256);
     QCOMPARE(signedCertificate.subjectKeyId().size(), 20);
+    QVERIFY(signedCertificate.serialNumber() > QCA::BigInteger(0));
+    const auto secondCertificate = authority.signRequest(request, now.addDays(1));
+    QVERIFY(!secondCertificate.isNull());
+    QVERIFY(secondCertificate.serialNumber() > QCA::BigInteger(0));
+    QVERIFY(secondCertificate.serialNumber() != signedCertificate.serialNumber());
+    QVERIFY(authority.signRequest(request, now.addDays(-1)).isNull());
     QCA::CertificateCollection trust;
     trust.addCertificate(ca);
     QCOMPARE(signedCertificate.validate(trust, QCA::CertificateCollection()), QCA::ValidityGood);
 
     const QCA::CertificateAuthority mismatched(ca, subjectKey, provider);
     QVERIFY(mismatched.certificate().isNull());
-    const QCA::CertificateAuthority copied(mismatched);
+    QCA::CertificateAuthority copied(mismatched);
+    copied.context(); // Force the provider clone rather than merely sharing the context.
     QVERIFY(copied.certificate().isNull());
     QVERIFY(copied.signRequest(request, now.addDays(1)).isNull());
 
