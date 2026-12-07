@@ -21,6 +21,8 @@
 #include "qca_support.h"
 
 #include <QPointer>
+#include <algorithm>
+#include <vector>
 
 namespace QCA {
 
@@ -51,49 +53,112 @@ void AbstractLogDevice::logBinaryMessage(const QByteArray &blob, Logger::Severit
     Q_UNUSED(severity);
 }
 
-Logger::Logger()
+class Logger::Private
 {
-    m_logLevel = Logger::Notice;
+public:
+    std::vector<QPointer<AbstractLogDevice>> devices;
+    unsigned dispatchDepth = 0;
+    bool dirty = false;
+
+    void compact()
+    {
+        if (!dispatchDepth && dirty) {
+            devices.erase(std::remove_if(devices.begin(), devices.end(),
+                                         [](const auto &device) { return device.isNull(); }),
+                          devices.end());
+            dirty = false;
+        }
+    }
+
+    template<typename Deliver>
+    void dispatch(Deliver deliver)
+    {
+        if (devices.empty())
+            return;
+
+        ++dispatchDepth;
+        struct Guard
+        {
+            Private &state;
+            ~Guard()
+            {
+                --state.dispatchDepth;
+                state.compact();
+            }
+        } guard{*this};
+
+        // Callbacks may append devices (reallocating the vector) or clear
+        // entries, but compaction waits for the outermost dispatch.
+        const auto count = devices.size();
+        for (decltype(devices.size()) i = 0; i < count; ++i) {
+            if (auto *device = devices[i].data())
+                deliver(device);
+            else
+                dirty = true;
+        }
+    }
+};
+
+Logger::Logger()
+    : m_storage{new Private}
+    , m_logLevel(Logger::Notice)
+{
 }
 
 Logger::~Logger()
 {
-    for (auto *device : m_loggers)
-        disconnect(device, &QObject::destroyed, this, nullptr);
+    for (const auto &device : m_storage.d->devices) {
+        if (device)
+            disconnect(device.data(), &QObject::destroyed, this, nullptr);
+    }
+    delete m_storage.d;
 }
 
 QStringList Logger::currentLogDevices() const
 {
-    return m_loggerNames;
+    QStringList names;
+    for (const auto &device : m_storage.d->devices) {
+        if (device)
+            names.append(device->name());
+    }
+    return names;
 }
 
 void Logger::registerLogDevice(AbstractLogDevice *logger)
 {
-    if (!logger || m_loggers.contains(logger))
+    if (!logger)
         return;
-    m_loggers.append(logger);
-    m_loggerNames.append(logger->name());
+    auto &state = *m_storage.d;
+    for (const auto &device : state.devices) {
+        if (device.data() == logger)
+            return;
+        if (device.isNull())
+            state.dirty = true;
+    }
+    state.compact();
+    state.devices.emplace_back(logger);
 
-    // Logger has no thread affinity, so the cleanup must be synchronous.
-    connect(logger, &QObject::destroyed, this, [this, logger] {
-        const auto index = m_loggers.indexOf(logger);
-        if (index >= 0) {
-            m_loggers.removeAt(index);
-            m_loggerNames.removeAt(index);
-        }
+    // Weak references have already been cleared when destroyed is emitted.
+    // No callback can invalidate the dispatch indices by removing entries.
+    connect(logger, &QObject::destroyed, this, [this] {
+        m_storage.d->dirty = true;
+        m_storage.d->compact();
     }, Qt::DirectConnection);
 }
 
 void Logger::unregisterLogDevice(const QString &loggerName)
 {
-    for (auto i = m_loggers.size(); i > 0; --i) {
-        const auto index = i - 1;
-        if (m_loggerNames.at(index) == loggerName) {
-            disconnect(m_loggers.at(index), &QObject::destroyed, this, nullptr);
-            m_loggers.removeAt(index);
-            m_loggerNames.removeAt(index);
+    auto &state = *m_storage.d;
+    for (auto &device : state.devices) {
+        if (device && device->name() == loggerName) {
+            disconnect(device.data(), &QObject::destroyed, this, nullptr);
+            device.clear();
+            state.dirty = true;
+        } else if (device.isNull()) {
+            state.dirty = true;
         }
     }
+    state.compact();
 }
 
 void Logger::setLevel(Severity level)
@@ -101,33 +166,16 @@ void Logger::setLevel(Severity level)
     m_logLevel = level;
 }
 
-namespace {
-template<typename Deliver>
-void deliverToDevices(const QList<AbstractLogDevice *> &registered, Deliver deliver)
-{
-    // A callback may unregister or destroy another device. Snapshot weak
-    // references before invoking user code and skip removed devices.
-    QList<QPointer<AbstractLogDevice>> snapshot;
-    snapshot.reserve(registered.size());
-    for (auto *device : registered)
-        snapshot.append(QPointer<AbstractLogDevice>(device));
-    for (const auto &device : snapshot) {
-        if (device && registered.contains(device.data()))
-            deliver(device.data());
-    }
-}
-} // namespace
-
 void Logger::logTextMessage(const QString &message, Severity severity)
 {
     if (severity <= level())
-        deliverToDevices(m_loggers, [&](AbstractLogDevice *device) { device->logTextMessage(message, severity); });
+        m_storage.d->dispatch([&](AbstractLogDevice *device) { device->logTextMessage(message, severity); });
 }
 
 void Logger::logBinaryMessage(const QByteArray &blob, Severity severity)
 {
     if (severity <= level())
-        deliverToDevices(m_loggers, [&](AbstractLogDevice *device) { device->logBinaryMessage(blob, severity); });
+        m_storage.d->dispatch([&](AbstractLogDevice *device) { device->logBinaryMessage(blob, severity); });
 }
 
 }

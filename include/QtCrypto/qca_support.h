@@ -1030,6 +1030,8 @@ public:
        Registration is non-owning. Null pointers and repeated registration
        of the same object are ignored. A destroyed device is automatically
        removed; callers must still observe the threading contract above.
+       Devices registered during a callback are not included in that
+       dispatch, but are visible to subsequent and nested dispatches.
 
        \param logger the LogDevice to add
     */
@@ -1061,9 +1063,23 @@ private:
 
     ~Logger() override;
 
-    QStringList                m_loggerNames;
-    QList<AbstractLogDevice *> m_loggers;
-    Severity                   m_logLevel;
+    class Private;
+    // Keep the old two-list storage footprint: level() is inline in the
+    // public header and existing binaries depend on its member offset.
+    struct LegacyStorage
+    {
+        QStringList names;
+        QList<AbstractLogDevice *> devices;
+    };
+    union Storage
+    {
+        Private *d;
+        alignas(LegacyStorage) unsigned char reserved[sizeof(LegacyStorage)];
+    };
+    static_assert(sizeof(Storage) == sizeof(LegacyStorage), "Logger ABI storage size changed");
+    static_assert(alignof(Storage) == alignof(LegacyStorage), "Logger ABI storage alignment changed");
+    Storage  m_storage;
+    Severity m_logLevel;
 };
 
 /**
