@@ -832,7 +832,7 @@ void CertUnitTest::generatedSignatures()
     QVERIFY(!request.isNull());
     QVERIFY(request.signatureAlgorithm() == QCA::EMSA3_SHA256);
     const auto checkAddresses = [](const QCA::CertificateInfo &subject) {
-        const auto addresses = subject.values(QCA::IPAddress);
+        const QStringList addresses = subject.values(QCA::IPAddress);
         QCOMPARE(addresses.size(), 2);
         QVERIFY(addresses.contains(QStringLiteral("192.0.2.42")));
         QVERIFY(addresses.contains(QStringLiteral("2001:db8::42"), Qt::CaseInsensitive) ||
