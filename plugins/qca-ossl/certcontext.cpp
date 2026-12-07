@@ -38,6 +38,7 @@
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 
+#include <cstring>
 #include <limits>
 #include <memory>
 
@@ -569,6 +570,19 @@ static QString ipaddress_bytes_to_string(const ASN1_OCTET_STRING *address)
     return QString::fromLatin1(text);
 }
 
+static bool isXmppAddressOid(const ASN1_OBJECT *oid)
+{
+#ifdef NID_XmppAddr
+    return OBJ_obj2nid(oid) == NID_XmppAddr;
+#else
+    // Backends without a built-in id-on-xmppAddr NID: compare the
+    // DER content octets of 1.3.6.1.5.5.7.8.5 without creating an object.
+    static constexpr unsigned char xmppOid[] = {0x2b, 6, 1, 5, 5, 7, 8, 5};
+    const auto *data = OBJ_get0_data(oid);
+    return data && OBJ_length(oid) == sizeof(xmppOid) && std::memcmp(data, xmppOid, sizeof(xmppOid)) == 0;
+#endif
+}
+
 static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
 {
     CertificateInfo info;
@@ -602,15 +616,13 @@ static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
         }
         case GEN_OTHERNAME: {
             const auto *other = name->d.otherName;
-            const std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)> oid(
-                OBJ_txt2obj("1.3.6.1.5.5.7.8.5", 1), ASN1_OBJECT_free);
-            if (!other || !other->type_id || !oid) {
+            if (!other || !other->type_id) {
                 valid = false;
                 return {};
             }
             // An unrelated otherName does not prevent later XMPP names
             // from being parsed.
-            if (OBJ_cmp(other->type_id, oid.get()) != 0)
+            if (!isXmppAddressOid(other->type_id))
                 break;
             if (!other->value || other->value->type != V_ASN1_UTF8STRING || !other->value->value.utf8string) {
                 valid = false;
@@ -640,7 +652,12 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
         name->d.otherName = other;
         // OTHERNAME_new initializes these members on supported ASN.1 backends.
         ASN1_OBJECT_free(other->type_id);
+#ifdef NID_XmppAddr
+        // Built-in objects have static storage and ASN1_OBJECT_free is a no-op.
+        other->type_id = OBJ_nid2obj(NID_XmppAddr);
+#else
         other->type_id = OBJ_txt2obj("1.3.6.1.5.5.7.8.5", 1);
+#endif
         if (!other->value)
             other->value = ASN1_TYPE_new();
         ASN1_UTF8STRING *str = ASN1_UTF8STRING_new();
