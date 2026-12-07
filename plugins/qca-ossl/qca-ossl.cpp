@@ -21,6 +21,8 @@
  */
 
 #include "certcontext.h"
+
+#include <QtAlgorithms>
 #include "dhkey.h"
 #include "dsakey.h"
 #include "dtlscontext.h"
@@ -1059,14 +1061,25 @@ public:
         if (xcerts) {
             for (int n = 0; n < sk_X509_num(xcerts); ++n) {
                 MyCertContext *cc = new MyCertContext(provider());
-                cc->fromX509(sk_X509_value(xcerts, n));
+                if (!cc->fromX509(sk_X509_value(xcerts, n))) {
+                    delete cc;
+                    qDeleteAll(_certs);
+                    PKCS7_free(p7);
+                    return ErrorDecode;
+                }
                 _certs += cc;
             }
         }
         if (xcrls) {
             for (int n = 0; n < sk_X509_CRL_num(xcrls); ++n) {
                 MyCRLContext *cc = new MyCRLContext(provider());
-                cc->fromX509(sk_X509_CRL_value(xcrls, n));
+                if (!cc->fromX509(sk_X509_CRL_value(xcrls, n))) {
+                    delete cc;
+                    qDeleteAll(_certs);
+                    qDeleteAll(_crls);
+                    PKCS7_free(p7);
+                    return ErrorDecode;
+                }
                 _crls += cc;
             }
         }
@@ -1151,8 +1164,9 @@ public:
         }
         PKCS12_free(p12);
 
-        // require private key
-        if (!pkey) {
+        // A key bundle requires both the private key and its certificate.
+        if (!pkey || !cert) {
+            EVP_PKEY_free(pkey);
             if (cert)
                 X509_free(cert);
             if (ca)
@@ -1177,21 +1191,32 @@ public:
             return ErrorDecode;
         }
         pk->setKey(k);
-        *priv = pk;
-
         QList<CertContext *> certs;
         if (cert) {
             MyCertContext *cc = new MyCertContext(provider());
-            cc->fromX509(cert);
-            certs.append(cc);
+            const bool parsed = cc->fromX509(cert);
             X509_free(cert);
+            if (!parsed) {
+                delete cc;
+                delete pk;
+                if (ca)
+                    sk_X509_pop_free(ca, X509_free);
+                return ErrorDecode;
+            }
+            certs.append(cc);
         }
         if (ca) {
             // TODO: reorder in chain-order?
             // TODO: throw out certs that don't fit the chain?
             for (int n = 0; n < sk_X509_num(ca); ++n) {
                 MyCertContext *cc = new MyCertContext(provider());
-                cc->fromX509(sk_X509_value(ca, n));
+                if (!cc->fromX509(sk_X509_value(ca, n))) {
+                    delete cc;
+                    delete pk;
+                    qDeleteAll(certs);
+                    sk_X509_pop_free(ca, X509_free);
+                    return ErrorDecode;
+                }
                 certs.append(cc);
             }
             sk_X509_pop_free(ca, X509_free);
@@ -1212,6 +1237,7 @@ public:
         }
         ch.clear();
 
+        *priv = pk;
         *chain = certs;
         return ConvertGood;
     }
@@ -1619,7 +1645,12 @@ public:
             if (xs) {
                 for (int n = 0; n < sk_X509_num(xs); ++n) {
                     MyCertContext *cc = new MyCertContext(provider());
-                    cc->fromX509(sk_X509_value(xs, n));
+                    if (!cc->fromX509(sk_X509_value(xs, n))) {
+                        delete cc;
+                        sk_X509_free(xs);
+                        QMetaObject::invokeMethod(this, "updated", Qt::QueuedConnection);
+                        return;
+                    }
                     Certificate cert;
                     cert.change(cc);
                     // printf("signer: [%s]\n", qPrintable(cert.commonName()));
@@ -1634,7 +1665,11 @@ public:
             if (xs) {
                 for (int n = 0; n < sk_X509_num(xs); ++n) {
                     MyCertContext *cc = new MyCertContext(provider());
-                    cc->fromX509(sk_X509_value(xs, n));
+                    if (!cc->fromX509(sk_X509_value(xs, n))) {
+                        delete cc;
+                        QMetaObject::invokeMethod(this, "updated", Qt::QueuedConnection);
+                        return;
+                    }
                     Certificate cert;
                     cert.change(cc);
                     others.append(cert);

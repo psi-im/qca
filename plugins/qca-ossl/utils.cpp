@@ -267,26 +267,30 @@ Validity convert_verify_error(int err)
     return rc;
 }
 
-static void try_add_name_item(X509_NAME **name, int nid, const QString &val)
+static bool try_add_name_item(X509_NAME *name, int nid, const QString &val)
 {
     if (val.isEmpty())
-        return;
+        return true;
     const QByteArray buf = val.toLatin1();
-    if (!(*name))
-        *name = X509_NAME_new();
-    X509_NAME_add_entry_by_NID(*name, nid, MBSTRING_ASC, (const unsigned char *)buf.data(), buf.size(), -1, 0);
+    return X509_NAME_add_entry_by_NID(name, nid, MBSTRING_ASC,
+                                     reinterpret_cast<const unsigned char *>(buf.constData()), buf.size(), -1, 0) == 1;
 }
 
 X509_NAME *new_cert_name(const CertificateInfo &info)
 {
-    X509_NAME *name = nullptr;
+    X509_NAME *name = X509_NAME_new();
+    if (!name)
+        return nullptr;
     // FIXME support multiple items of each type
-    try_add_name_item(&name, NID_commonName, info.value(CommonName));
-    try_add_name_item(&name, NID_countryName, info.value(Country));
-    try_add_name_item(&name, NID_localityName, info.value(Locality));
-    try_add_name_item(&name, NID_stateOrProvinceName, info.value(State));
-    try_add_name_item(&name, NID_organizationName, info.value(Organization));
-    try_add_name_item(&name, NID_organizationalUnitName, info.value(OrganizationalUnit));
+    if (!try_add_name_item(name, NID_commonName, info.value(CommonName)) ||
+        !try_add_name_item(name, NID_countryName, info.value(Country)) ||
+        !try_add_name_item(name, NID_localityName, info.value(Locality)) ||
+        !try_add_name_item(name, NID_stateOrProvinceName, info.value(State)) ||
+        !try_add_name_item(name, NID_organizationName, info.value(Organization)) ||
+        !try_add_name_item(name, NID_organizationalUnitName, info.value(OrganizationalUnit))) {
+        X509_NAME_free(name);
+        return nullptr;
+    }
     return name;
 }
 
