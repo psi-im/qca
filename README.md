@@ -16,7 +16,7 @@ QCA3 retains QCA2's provider-based Qt/C++ API for cryptographic primitives, keys
 - **Independent ABI and deployment.** Distinct library, header, tool and provider paths and incompatible-plugin rejection before loading allow QCA3 to coexist with QCA2. Ready-to-use SDK archives and selected Linux DEB packages simplify deployment.
 - **Reliability and security maintenance.** Fixes for key-store initialization deadlocks, TLS/DTLS state handling, protected-memory allocation and provider resource lifetime. Continued OpenSSL compatibility work, including OpenSSL 4.x, cross-platform CI and interoperability regression tests.
 
-Current development (not yet in the v3.3.0 release): provider-independent Argon2id password-based key derivation, including a portable fallback; native finite-field DH in the Windows provider; and full Linux ASan/LSan/UBSan and TSan test suites with fixes for detected defects.
+QCA3 also provides provider-independent Argon2id password-based key derivation, including a portable fallback; native finite-field DH in the Windows provider; and Linux ASan/LSan/UBSan and TSan test coverage. See the [changelog](CHANGELOG.md) for release-specific changes.
 
 DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP are outside QCA's scope. The available operations depend on the provider, platform and version. Applications should query QCA capabilities at runtime and handle unsupported operations explicitly. See the [Windows provider audit](docs/wincrypto-audit.md) and [native DH limitations](plugins/qca-wincrypto/DH.md).
 
@@ -98,7 +98,7 @@ ctest --test-dir build --output-on-failure
 cmake --install build
 ```
 
-See [INSTALL](INSTALL) for provider selection, installation paths, Qt 5 and Android options.
+See [INSTALL](INSTALL) for provider selection, installation paths, Qt 5 and Android options. The optional Botan provider prefers Botan 3; Botan 2 is deprecated and retained only as a transition fallback.
 
 ## License and history
 

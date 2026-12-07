@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/release-comparison.yml'
       - 'unittest/cmake/release-comparison/**'
+      - 'CHANGELOG.md'
+      - 'plugins/qca-botan/**'
   workflow_dispatch:
 
 permissions:
