@@ -563,6 +563,15 @@ void HashUnitTest::sha256test()
 
             QCOMPARE(hash.hashToString(input), expectedHash);
             QCOMPARE(copy.hashToString(input), expectedHash);
+            hash.clear();
+            const int split = input.size() / 2;
+            hash.update(input.left(split));
+            QCA::Hash partial(hash);
+            partial.context(); // Detach after processing a prefix.
+            hash.update(input.mid(split));
+            partial.update(input.mid(split));
+            QCOMPARE(QCA::arrayToHex(hash.final().toByteArray()), expectedHash);
+            QCOMPARE(QCA::arrayToHex(partial.final().toByteArray()), expectedHash);
         }
     }
     if (!anyProviderTested)

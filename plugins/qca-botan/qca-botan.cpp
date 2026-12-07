@@ -186,16 +186,18 @@ public:
             if (!blockSize || !digestSize || digestSize > blockSize)
                 return;
 
-            QCA::SecureArray normalized(key);
+            QCA::SecureArray normalized;
             if (size_t(key.size()) > blockSize) {
                 inner->update(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
-                normalized.resize(digestSize);
+                normalized.resize(int(digestSize));
                 inner->final(reinterpret_cast<Botan::byte *>(normalized.data()));
+            } else {
+                normalized = key;
             }
             auto outer = inner->copy_state();
             if (!outer)
                 return;
-            QCA::SecureArray pad(blockSize, char(0x36));
+            QCA::SecureArray pad(int(blockSize), char(0x36));
             for (int i = 0; i < normalized.size(); ++i)
                 pad[i] ^= normalized.at(i);
             inner->update(reinterpret_cast<const Botan::byte *>(pad.constData()), pad.size());
