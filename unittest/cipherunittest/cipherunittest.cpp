@@ -576,6 +576,10 @@ void CipherUnitTest::aes128_gcm()
                 QCOMPARE(reverseCipher.process(ciphertext).toByteArray(), plaintext);
                 QVERIFY(reverseCipher.ok());
 
+                forwardCipher.setup(QCA::Encode, key, iv, QCA::AuthTag());
+                QVERIFY(forwardCipher.process(plaintext).isEmpty());
+                QVERIFY(!forwardCipher.ok());
+
                 forwardCipher.setup(QCA::Encode, key, iv);
                 QVERIFY(forwardCipher.tag().isEmpty());
                 QCOMPARE(forwardCipher.process(plaintext).toByteArray(), ciphertext);

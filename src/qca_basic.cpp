@@ -509,7 +509,10 @@ bool Cipher::ok() const
 
 void Cipher::setup(Direction dir, const SymmetricKey &key, const InitializationVector &iv)
 {
-    setup(dir, key, iv, AuthTag());
+    if (dir == Encode && (d->mode == GCM || d->mode == CCM))
+        setup(dir, key, iv, AuthTag(16));
+    else
+        setup(dir, key, iv, AuthTag());
 }
 
 void Cipher::setup(Direction dir, const SymmetricKey &key, const InitializationVector &iv, const AuthTag &tag)
@@ -518,8 +521,6 @@ void Cipher::setup(Direction dir, const SymmetricKey &key, const InitializationV
     d->key        = key;
     d->iv         = iv;
     d->tag        = tag;
-    if (dir == Encode && (d->mode == GCM || d->mode == CCM) && d->tag.isEmpty())
-        d->tag = AuthTag(16);
     d->configured = true;
     clear();
 }

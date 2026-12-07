@@ -746,8 +746,8 @@ public:
        \param key the SymmetricKey array that is the key
        \param iv the InitializationVector to use (not used for ECB mode)
        \param tag the AuthTag to use (only for GCM and CCM modes).
-       Encryption uses a 16-byte tag if empty; decryption requires the
-       expected tag. GCM accepts 4, 8, or 12-16 bytes, and CCM accepts
+       The supplied tag must not be empty. Encryption without a tag
+       argument uses a 16-byte tag; decryption requires the expected tag. GCM accepts 4, 8, or 12-16 bytes, and CCM accepts
        even lengths from 4 to 16 bytes. Use the protocol's fixed tag
        length (preferably 16 bytes), not a length selected by untrusted input
        \param provider the name of the Provider to use
@@ -896,8 +896,8 @@ public:
        \param key the SymmetricKey array that is the key
        \param iv the InitializationVector to use (not used for ECB Mode)
        \param tag the AuthTag to use (only for GCM and CCM modes).
-       Encryption uses a 16-byte tag if empty; decryption requires the
-       expected tag. GCM accepts 4, 8, or 12-16 bytes, and CCM accepts
+       The supplied tag must not be empty. Encryption without a tag
+       argument uses a 16-byte tag; decryption requires the expected tag. GCM accepts 4, 8, or 12-16 bytes, and CCM accepts
        even lengths from 4 to 16 bytes. Use the protocol's fixed tag
        length (preferably 16 bytes), not a length selected by untrusted input
 
