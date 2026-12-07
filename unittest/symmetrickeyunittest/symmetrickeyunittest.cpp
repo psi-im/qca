@@ -265,6 +265,18 @@ void SymmetricKeyUnitTest::providerRandom()
         QVERIFY(bytes.isEmpty());
         QVERIFY(!rng.tryNextBytes(-1, bytes));
         QVERIFY(bytes.isEmpty());
+
+        // Detaching an RNG must not duplicate the stream of random bytes.
+        QCA::Random copy(rng);
+        copy.context();
+        QCA::SecureArray original, detached;
+        QVERIFY(rng.tryNextBytes(32, original));
+        QVERIFY(copy.tryNextBytes(32, detached));
+        QCOMPARE(original.size(), 32);
+        QCOMPARE(detached.size(), 32);
+        QVERIFY(original != detached);
+        QVERIFY(rng.tryNextBytes(32, bytes));
+        QVERIFY(original != bytes);
     }
 }
 

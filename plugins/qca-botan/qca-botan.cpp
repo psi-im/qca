@@ -36,6 +36,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <utility>
 
 //-----------------------------------------------------------
@@ -50,7 +51,8 @@ public:
 
     Context *clone() const override
     {
-        return new botanRandomContext(*this);
+        // A detached context must acquire its own independently seeded RNG.
+        return new botanRandomContext(provider());
     }
 
     QCA::SecureArray nextBytes(int size) override
@@ -59,14 +61,21 @@ public:
             return {};
         QCA::SecureArray buf(size);
         try {
-            Botan::AutoSeeded_RNG rng;
-            rng.randomize(reinterpret_cast<Botan::byte *>(buf.data()), buf.size());
+            // Retain Botan's seeded state and let it handle periodic
+            // reseeding and fork detection. Never copy the RNG state.
+            if (!m_rng)
+                m_rng = std::make_unique<Botan::AutoSeeded_RNG>();
+            m_rng->randomize(reinterpret_cast<Botan::byte *>(buf.data()), buf.size());
         } catch (const Botan::Exception &) {
+            m_rng.reset();
             qWarning("qca-botan: native random generation failed");
             return {};
         }
         return buf;
     }
+
+private:
+    std::unique_ptr<Botan::AutoSeeded_RNG> m_rng;
 };
 
 static QString qcaHashToBotanHash(const QString &type)
