@@ -821,13 +821,36 @@ void CertUnitTest::generatedSignatures()
     const auto subjectKey = QCA::KeyGenerator().createRSA(2048, 65537, provider);
     QVERIFY(!subjectKey.isNull());
     info.replace(QCA::CommonName, QStringLiteral("Signing regression leaf"));
+    info.insert(QCA::IPAddress, QStringLiteral("192.0.2.42"));
+    info.insert(QCA::IPAddress, QStringLiteral("2001:db8::42"));
+    info.insert(QCA::DNS, QStringLiteral("example.test"));
     options.setInfo(info);
     options.setAsUser();
     const QCA::CertificateRequest request(options, subjectKey, provider);
     QVERIFY(!request.isNull());
     QVERIFY(request.signatureAlgorithm() == QCA::EMSA3_SHA256);
+    const auto checkAddresses = [](const QCA::CertificateInfo &subject) {
+        const auto addresses = subject.values(QCA::IPAddress);
+        QCOMPARE(addresses.size(), 2);
+        QVERIFY(addresses.contains(QStringLiteral("192.0.2.42")));
+        QVERIFY(addresses.contains(QStringLiteral("2001:db8:0:0:0:0:0:42")));
+    };
+    checkAddresses(request.subjectInfo());
+    const QCA::Certificate selfSigned(options, subjectKey, provider);
+    QVERIFY(!selfSigned.isNull());
+    checkAddresses(selfSigned.subjectInfo());
+    QCA::ConvertResult result = QCA::ErrorDecode;
+    const auto imported = QCA::CertificateRequest::fromDER(request.toDER(), &result, provider);
+    QCOMPARE(result, QCA::ConvertGood);
+    checkAddresses(imported.subjectInfo());
 
     auto invalidOptions = options;
+    auto invalidInfo = info;
+    invalidInfo.insert(QCA::IPAddress, QStringLiteral("192.0.2.999"));
+    invalidOptions.setInfo(invalidInfo);
+    QVERIFY(QCA::Certificate(invalidOptions, subjectKey, provider).isNull());
+    QVERIFY(QCA::CertificateRequest(invalidOptions, subjectKey, provider).isNull());
+    invalidOptions = options;
     invalidOptions.setPolicies({QStringLiteral("not-an-oid")});
     QVERIFY(QCA::Certificate(invalidOptions, subjectKey, provider).isNull());
     QVERIFY(QCA::CertificateRequest(invalidOptions, subjectKey, provider).isNull());
@@ -839,6 +862,11 @@ void CertUnitTest::generatedSignatures()
     const auto signedCertificate = authority.signRequest(request, now.addDays(1));
     QVERIFY(!signedCertificate.isNull());
     QVERIFY(signedCertificate.signatureAlgorithm() == QCA::EMSA3_SHA256);
+    checkAddresses(signedCertificate.subjectInfo());
+    QVERIFY(signedCertificate.matchesHostName(QStringLiteral("192.0.2.42")));
+    QVERIFY(signedCertificate.matchesHostName(QStringLiteral("2001:db8::42")));
+    QVERIFY(!signedCertificate.matchesHostName(QStringLiteral("0.0.0.0")));
+    QVERIFY(!signedCertificate.matchesHostName(QStringLiteral("192.0.2.43")));
     QCOMPARE(signedCertificate.subjectKeyId().size(), 20);
     QVERIFY(signedCertificate.serialNumber() > QCA::BigInteger(0));
     const auto secondCertificate = authority.signRequest(request, now.addDays(1));

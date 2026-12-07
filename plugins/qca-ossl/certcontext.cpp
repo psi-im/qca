@@ -546,137 +546,81 @@ static void get_basic_constraints(const X509_EXTENSION *ex, bool *ca, int *pathl
         valid = false;
 }
 
-static GENERAL_NAME *find_next_general_name(GENERAL_NAMES *names, int type, int *pos)
+// RFC 5280 encodes IP addresses in SAN as exactly 4 or 16 octets.
+static QString ipaddress_bytes_to_string(const QByteArray &bytes)
 {
-    int           temp = *pos;
-    GENERAL_NAME *gn   = nullptr;
-    *pos               = -1;
-    for (int n = temp; n < sk_GENERAL_NAME_num(names); ++n) {
-        GENERAL_NAME *i = sk_GENERAL_NAME_value(names, n);
-        if (i->type == type) {
-            gn   = i;
-            *pos = n;
-            break;
+    QStringList parts;
+    if (bytes.size() == 4) {
+        for (const auto byte : bytes)
+            parts.append(QString::number(static_cast<unsigned char>(byte)));
+        return parts.join(QLatin1Char('.'));
+    }
+    if (bytes.size() == 16) {
+        for (int i = 0; i < 16; i += 2) {
+            const unsigned word = (unsigned(static_cast<unsigned char>(bytes.at(i))) << 8) |
+                static_cast<unsigned char>(bytes.at(i + 1));
+            parts.append(QString::number(word, 16));
         }
+        return parts.join(QLatin1Char(':'));
     }
-    return gn;
-}
-
-static void try_get_general_name(GENERAL_NAMES *names, const CertificateInfoType &t, CertificateInfo *info)
-{
-    switch (t.known()) {
-    case Email:
-    {
-        int pos = 0;
-        while (pos != -1) {
-            GENERAL_NAME *gn = find_next_general_name(names, GEN_EMAIL, &pos);
-            if (pos != -1) {
-                const QByteArray cs = qca_ASN1_STRING_toByteArray(gn->d.rfc822Name);
-                info->insert(t, QString::fromLatin1(cs));
-                ++pos;
-            }
-        }
-        break;
-    }
-    case URI:
-    {
-        int pos = 0;
-        while (pos != -1) {
-            GENERAL_NAME *gn = find_next_general_name(names, GEN_URI, &pos);
-            if (pos != -1) {
-                const QByteArray cs = qca_ASN1_STRING_toByteArray(gn->d.uniformResourceIdentifier);
-                info->insert(t, QString::fromLatin1(cs));
-                ++pos;
-            }
-        }
-        break;
-    }
-    case DNS:
-    {
-        int pos = 0;
-        while (pos != -1) {
-            GENERAL_NAME *gn = find_next_general_name(names, GEN_DNS, &pos);
-            if (pos != -1) {
-                const QByteArray cs = qca_ASN1_STRING_toByteArray(gn->d.dNSName);
-                info->insert(t, QString::fromLatin1(cs));
-                ++pos;
-            }
-        }
-        break;
-    }
-    case IPAddress:
-    {
-        int pos = 0;
-        while (pos != -1) {
-            GENERAL_NAME *gn = find_next_general_name(names, GEN_IPADD, &pos);
-            if (pos != -1) {
-                ASN1_OCTET_STRING *str = gn->d.iPAddress;
-                const QByteArray   buf = qca_ASN1_STRING_toByteArray(str);
-
-                QString out;
-                // IPv4 (TODO: handle IPv6)
-                if (buf.size() == 4) {
-                    out = QStringLiteral("0.0.0.0");
-                } else
-                    break;
-                info->insert(t, out);
-                ++pos;
-            }
-        }
-        break;
-    }
-    case XMPP:
-    {
-        int pos = 0;
-        while (pos != -1) {
-            GENERAL_NAME *gn = find_next_general_name(names, GEN_OTHERNAME, &pos);
-            if (pos != -1) {
-                OTHERNAME *other = gn->d.otherName;
-                if (!other)
-                    break;
-
-                ASN1_OBJECT *obj = OBJ_txt2obj("1.3.6.1.5.5.7.8.5", 1); // 1 = only accept dotted input
-                if (OBJ_cmp(other->type_id, obj) != 0)
-                    break;
-                ASN1_OBJECT_free(obj);
-
-                ASN1_TYPE *at = other->value;
-                if (at->type != V_ASN1_UTF8STRING)
-                    break;
-
-                ASN1_UTF8STRING *str = at->value.utf8string;
-                const QByteArray buf = qca_ASN1_STRING_toByteArray(str);
-                info->insert(t, QString::fromUtf8(buf));
-                ++pos;
-            }
-        }
-        break;
-    }
-    default:
-        break;
-    }
+    return {};
 }
 
 static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
 {
     CertificateInfo info;
-    GENERAL_NAMES  *gn = (GENERAL_NAMES *)our_X509V3_EXT_d2i(ex);
-    if (!gn) {
+    const std::unique_ptr<GENERAL_NAMES, decltype(&GENERAL_NAMES_free)> names(
+        static_cast<GENERAL_NAMES *>(our_X509V3_EXT_d2i(ex)), GENERAL_NAMES_free);
+    if (!names) {
         valid = false;
         return {};
     }
-    try_get_general_name(gn, Email, &info);
-    try_get_general_name(gn, URI, &info);
-    try_get_general_name(gn, DNS, &info);
-    try_get_general_name(gn, IPAddress, &info);
-    try_get_general_name(gn, XMPP, &info);
-    GENERAL_NAMES_free(gn);
-    return info;
-}
 
-static QByteArray ipaddress_string_to_bytes(const QString &)
-{
-    return QByteArray(4, 0);
+    for (int i = 0; i < sk_GENERAL_NAME_num(names.get()); ++i) {
+        const auto *name = sk_GENERAL_NAME_value(names.get(), i);
+        switch (name->type) {
+        case GEN_EMAIL:
+            info.insert(Email, QString::fromLatin1(qca_ASN1_STRING_toByteArray(name->d.rfc822Name)));
+            break;
+        case GEN_URI:
+            info.insert(URI, QString::fromLatin1(qca_ASN1_STRING_toByteArray(name->d.uniformResourceIdentifier)));
+            break;
+        case GEN_DNS:
+            info.insert(DNS, QString::fromLatin1(qca_ASN1_STRING_toByteArray(name->d.dNSName)));
+            break;
+        case GEN_IPADD: {
+            const auto ip = ipaddress_bytes_to_string(qca_ASN1_STRING_toByteArray(name->d.iPAddress));
+            if (ip.isEmpty()) {
+                valid = false;
+                return {};
+            }
+            info.insert(IPAddress, ip);
+            break;
+        }
+        case GEN_OTHERNAME: {
+            const auto *other = name->d.otherName;
+            const std::unique_ptr<ASN1_OBJECT, decltype(&ASN1_OBJECT_free)> oid(
+                OBJ_txt2obj("1.3.6.1.5.5.7.8.5", 1), ASN1_OBJECT_free);
+            if (!other || !other->type_id || !oid) {
+                valid = false;
+                return {};
+            }
+            // An unrelated otherName does not prevent later XMPP names
+            // from being parsed.
+            if (OBJ_cmp(other->type_id, oid.get()) != 0)
+                break;
+            if (!other->value || other->value->type != V_ASN1_UTF8STRING || !other->value->value.utf8string) {
+                valid = false;
+                return {};
+            }
+            info.insert(XMPP, QString::fromUtf8(qca_ASN1_STRING_toByteArray(other->value->value.utf8string)));
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    return info;
 }
 
 static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QString &val)
@@ -702,17 +646,26 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
             return nullptr;
         }
         ASN1_TYPE_set(other->value, V_ASN1_UTF8STRING, str);
+    } else if (t.known() == IPAddress) {
+        // Use the native IPv4/IPv6 parser; reject embedded NULs before
+        // passing the text to its null-terminated interface.
+        const auto bytes = val.toUtf8();
+        if (bytes.contains('\0'))
+            return nullptr;
+        ASN1_OCTET_STRING *ip = a2i_IPADDRESS(bytes.constData());
+        if (!ip)
+            return nullptr;
+        GENERAL_NAME_set0_value(name, GEN_IPADD, ip);
     } else {
         int type;
         switch (t.known()) {
         case Email: type = GEN_EMAIL; break;
         case URI: type = GEN_URI; break;
         case DNS: type = GEN_DNS; break;
-        case IPAddress: type = GEN_IPADD; break;
         default: return nullptr;
         }
-        const auto bytes = type == GEN_IPADD ? ipaddress_string_to_bytes(val) : val.toLatin1();
-        ASN1_STRING *str = ASN1_STRING_type_new(type == GEN_IPADD ? V_ASN1_OCTET_STRING : V_ASN1_IA5STRING);
+        const auto bytes = val.toLatin1();
+        ASN1_STRING *str = ASN1_STRING_type_new(V_ASN1_IA5STRING);
         if (!str || qca_ASN1_STRING_set(str, bytes) != 1) {
             ASN1_STRING_free(str);
             return nullptr;
