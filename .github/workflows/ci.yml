@@ -129,6 +129,8 @@ jobs:
           QCA_TEST_REQUIRE_ARGON2ID_PROVIDER: qca-ossl
         run: ctest --test-dir build --output-on-failure
       - name: Measure random provider throughput
+        env:
+          QCA_PLUGIN_PATH: ${{ github.workspace }}/build/lib/qca3-qt6
         run: |
           build/bin/randomtest --benchmark default
           build/bin/randomtest --benchmark qca-ossl
