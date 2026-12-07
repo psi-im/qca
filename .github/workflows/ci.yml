@@ -140,6 +140,28 @@ jobs:
           cmake --install build
           bash unittest/cmake/soname-upgrade.sh "$RUNNER_TEMP/qca-sdk"
 
+  linux-gcrypt-kdf:
+    name: Linux (Libgcrypt KDF)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Build Libgcrypt provider and existing KDF tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build qt6-base-dev libgcrypt20-dev
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS=gcrypt -DWITH_gcrypt_PLUGIN=yes \
+            -DBUILD_TESTS=ON -DBUILD_TOOLS=OFF
+          cmake --build build --parallel 2 --target qca-gcrypt kdfunittest
+      - name: Run Libgcrypt PBKDF2 and HKDF vectors
+        env:
+          QCA_PLUGIN_PATH: ${{ github.workspace }}/build/lib/qca3-qt6
+        run: |
+          test -n "$(find build/lib -name '*qca-gcrypt.so' -print -quit)"
+          build/bin/kdfunittest pbkdf2Tests pbkdf2TimeTest pbkdf2extraTests hkdfTests
+
   linux-botan3:
     name: Linux (Botan 3, Debian 13)
     runs-on: ubuntu-24.04
