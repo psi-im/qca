@@ -42,6 +42,7 @@ private Q_SLOTS:
     void logText2();
     void logBlob();
     void logLevel();
+    void deviceLifetime();
 
 private:
     QCA::Initializer *m_init;
@@ -274,6 +275,44 @@ void LoggerUnitTest::logLevel()
     logSystem->setLevel(QCA::Logger::Debug);
 
     delete lastlogger;
+    QCOMPARE(logSystem->currentLogDevices().size(), 0);
+}
+
+void LoggerUnitTest::deviceLifetime()
+{
+    auto *logSystem = QCA::logger();
+    QCOMPARE(logSystem->currentLogDevices().size(), 0);
+    logSystem->registerLogDevice(nullptr);
+
+    auto *first = new LastLogger;
+    LastLogger second;
+    logSystem->registerLogDevice(first);
+    logSystem->registerLogDevice(first);
+    logSystem->registerLogDevice(&second);
+    QCOMPARE(logSystem->currentLogDevices().size(), 2);
+    delete first;
+    QCOMPARE(logSystem->currentLogDevices().size(), 1);
+    logSystem->logTextMessage(QStringLiteral("remaining device"));
+    QCOMPARE(second.lastMessage(), QStringLiteral("remaining device"));
+
+    logSystem->unregisterLogDevice(second.name());
+    QCOMPARE(logSystem->currentLogDevices().size(), 0);
+
+    class RemovingLogger : public NullLogger
+    {
+    public:
+        void logTextMessage(const QString &, QCA::Logger::Severity) override
+        {
+            QCA::logger()->unregisterLogDevice(QStringLiteral("last logger"));
+        }
+    } removing;
+    logSystem->registerLogDevice(&removing);
+    logSystem->registerLogDevice(&second);
+    logSystem->logTextMessage(QStringLiteral("removed during dispatch"));
+    QCOMPARE(second.lastMessage(), QStringLiteral("remaining device"));
+    QCOMPARE(logSystem->currentLogDevices().size(), 1);
+    logSystem->unregisterLogDevice(removing.name());
+    QCOMPARE(logSystem->currentLogDevices().size(), 0);
 }
 
 QTEST_MAIN(LoggerUnitTest)

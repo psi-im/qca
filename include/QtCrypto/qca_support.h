@@ -957,6 +957,11 @@ class AbstractLogDevice;
    You can then take whatever action is appropriate (e.g. show to the user
    using the GUI, log to a file or send to standard error).
 
+   Log devices are not owned by the logger. Calls accessing or modifying
+   the logger and destruction of registered devices must be externally
+   serialized when used across threads. In particular, unregister a device
+   before concurrent destruction and ensure that no callback is still running.
+
    \ingroup UserAPI
 */
 class QCA_EXPORT Logger : public QObject
@@ -1020,7 +1025,11 @@ public:
     void logBinaryMessage(const QByteArray &blob, Severity = Information);
 
     /**
-       Add an AbstractLogDevice subclass to the existing list of loggers
+       Add an AbstractLogDevice subclass to the existing list of loggers.
+
+       Registration is non-owning. Null pointers and repeated registration
+       of the same object are ignored. A destroyed device is automatically
+       removed; callers must still observe the threading contract above.
 
        \param logger the LogDevice to add
     */
