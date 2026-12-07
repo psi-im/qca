@@ -157,6 +157,9 @@ jobs:
           fetch-depth: 0
       - name: Build with Botan 3
         run: |
+          # checkout marks the workspace safe in its temporary HOME only.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git describe --tags --abbrev=0 --match 'v[0-9]*'
           pkg-config --modversion botan-3
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_QT6=ON \
