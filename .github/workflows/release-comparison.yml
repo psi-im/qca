@@ -32,3 +32,43 @@ jobs:
         with:
           name: release-comparison
           path: ${{ runner.temp }}/qca-comparison/reports/
+
+  comparison-botan3:
+    name: Comparison (Botan 3, Debian 13)
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y git ca-certificates build-essential cmake ninja-build pkg-config python3 binutils qt6-base-dev libssl-dev libbotan-3-dev abigail-tools
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Compare both releases with Botan 3
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          pkg-config --modversion botan-3
+          if pkg-config --exists botan-2; then
+            echo "Botan 2 must not be installed for this comparison"
+            exit 1
+          fi
+          work="$RUNNER_TEMP/qca-comparison"
+          bash unittest/cmake/release-comparison/compare.sh v3.4.1 "$work"
+          for label in reference candidate; do
+            plugin=$(find "$work/$label-sdk/lib" -name '*qca-botan.so' -print -quit)
+            test -n "$plugin"
+            ldd "$plugin" | tee "$work/reports/$label-botan-linkage.txt"
+            grep -q 'libbotan-3' "$work/reports/$label-botan-linkage.txt"
+            grep -q '^qca-botan,hmac-sha256,32,' "$work/reports/$label-benchmark.csv"
+          done
+      - name: Preserve comparison reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-comparison-botan3
+          path: ${{ runner.temp }}/qca-comparison/reports/
