@@ -1013,8 +1013,8 @@ static bool addCertificateExtensions(const CertificateInfo &info, const Constrai
                                      const QStringList &policies, bool isCA, int pathLimit, Add add)
 {
     const auto append = [&](X509_EXTENSION *extension, bool required) {
-        const std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> ex(extension, X509_EXTENSION_free);
-        return ex ? add(ex.get()) : !required;
+        std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> ex(extension, X509_EXTENSION_free);
+        return ex ? add(ex) : !required;
     };
     bool hasAltName = false, hasKeyUsage = false, hasExtendedKeyUsage = false;
     for (auto it = info.cbegin(); it != info.cend(); ++it)
@@ -1037,7 +1037,7 @@ static bool addCertificateExtensions(X509 *cert, const CertificateInfo &info, co
                                                                             X509_EXTENSION_free);
     return ski && X509_add_ext(cert, ski.get(), -1) == 1 &&
            addCertificateExtensions(info, constraints, policies, isCA, pathLimit,
-                                    [&](X509_EXTENSION *ex) { return X509_add_ext(cert, ex, -1) == 1; });
+                                    [&](const auto &ex) { return X509_add_ext(cert, ex.get(), -1) == 1; });
 }
 
 bool sameChain(STACK_OF(X509) * ossl, const QList<const MyCertContext *> &qca)
@@ -1169,7 +1169,7 @@ bool MyCertContext::createSelfSigned(const CertificateOptions &opts, const PKeyC
     if (priv.key()->type() != PKey::RSA && priv.key()->type() != PKey::DSA)
         return false;
 
-    const std::unique_ptr<X509, decltype(&X509_free)> x(X509_new(), X509_free);
+    std::unique_ptr<X509, decltype(&X509_free)> x(X509_new(), X509_free);
     const std::unique_ptr<BIGNUM, decltype(&BN_free)> bn(bi2bn(opts.serialNumber()), BN_free);
     const std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(new_cert_name(opts.info()), X509_NAME_free);
     EVP_PKEY *pk = native->get_pkey();
@@ -2037,7 +2037,7 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
     if (priv.key()->type() != PKey::RSA && priv.key()->type() != PKey::DSA)
         return false;
 
-    const std::unique_ptr<X509_REQ, decltype(&X509_REQ_free)> x(X509_REQ_new(), X509_REQ_free);
+    std::unique_ptr<X509_REQ, decltype(&X509_REQ_free)> x(X509_REQ_new(), X509_REQ_free);
     const std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(new_cert_name(opts.info()), X509_NAME_free);
     const auto freeExtensions = [](STACK_OF(X509_EXTENSION) *exts) {
         sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
@@ -2053,14 +2053,10 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
          X509_REQ_add1_attr_by_NID(x.get(), NID_pkcs9_challengePassword, MBSTRING_UTF8,
                                   reinterpret_cast<const unsigned char *>(challenge.constData()), challenge.size()) != 1) ||
         !addCertificateExtensions(opts.info(), opts.constraints(), opts.policies(), opts.isCA(), opts.pathLimit(),
-                                  [&](X509_EXTENSION *ex) {
-                                      X509_EXTENSION *copy = X509_EXTENSION_dup(ex);
-                                      if (!copy)
+                                  [&](auto &ex) {
+                                      if (!sk_X509_EXTENSION_push(exts.get(), ex.get()))
                                           return false;
-                                      if (!sk_X509_EXTENSION_push(exts.get(), copy)) {
-                                          X509_EXTENSION_free(copy);
-                                          return false;
-                                      }
+                                      ex.release();
                                       return true;
                                   }) ||
         X509_REQ_add_extensions(x.get(), exts.get()) != 1 || X509_REQ_sign(x.get(), pk, EVP_sha256()) <= 0) {
