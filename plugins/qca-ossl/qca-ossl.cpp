@@ -205,6 +205,8 @@ public:
 
     void clear() override
     {
+        if (!m_context)
+            m_context = EVP_MD_CTX_new();
         m_ready = m_context && m_algorithm && EVP_DigestInit_ex(m_context, m_algorithm, nullptr) == 1;
     }
 
@@ -581,7 +583,19 @@ public:
     {
         m_initialized = false;
 
-        if (!m_context || !m_algorithm)
+        if (!m_algorithm)
+            return;
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+        if (!m_mac)
+            m_mac = EVP_MAC_fetch(nullptr, "HMAC", nullptr);
+        if (!m_context && m_mac)
+            m_context = EVP_MAC_CTX_new(m_mac);
+#else
+        if (!m_context)
+            m_context = HMAC_CTX_new();
+#endif
+        if (!m_context)
             return;
 
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
@@ -667,11 +681,9 @@ public:
 
         size_t actualSize = 0;
 
-        if (EVP_MAC_final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize, maximumSize) == 1) {
-            result.resize(static_cast<int>(actualSize));
-        } else {
-            result = SecureArray();
-        }
+        if (EVP_MAC_final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize, maximumSize) != 1
+            || actualSize != maximumSize)
+            result.clear();
 
         // EVP_MAC_CTX has no equivalent of HMAC_CTX_reset().
         // Recreate it so the next setup() starts with a clean context.
@@ -684,11 +696,9 @@ public:
 
             unsigned int actualSize = 0;
 
-            if (HMAC_Final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize) == 1) {
-                result.resize(static_cast<int>(actualSize));
-            } else {
-                result = SecureArray();
-            }
+            if (HMAC_Final(m_context, reinterpret_cast<unsigned char *>(result.data()), &actualSize) != 1
+                || actualSize != static_cast<unsigned int>(maximumSize))
+                result.clear();
         }
 
         HMAC_CTX_reset(m_context);
