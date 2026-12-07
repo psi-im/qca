@@ -1862,6 +1862,7 @@ public:
         m_pad       = other.m_pad;
         m_type      = other.m_type;
         m_tag       = other.m_tag;
+        m_ccmUpdated = other.m_ccmUpdated;
         m_ready           = other.m_ready && m_context && EVP_CIPHER_CTX_copy(m_context, other.m_context) == 1;
     }
 
@@ -1875,6 +1876,9 @@ public:
         m_tag       = tag;
         m_direction = dir;
         m_ready     = false;
+        m_ccmUpdated = false;
+        if (!m_context)
+            m_context = EVP_CIPHER_CTX_new();
         if (!m_context || EVP_CIPHER_CTX_reset(m_context) != 1 || key.isEmpty() || (dir != Encode && dir != Decode))
             return;
 
@@ -1891,12 +1895,18 @@ public:
             return;
 
         const auto *ivData = reinterpret_cast<const unsigned char *>(iv.constData());
-        if (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm"))) {
-#ifdef OPENSSL_IS_BORINGSSL
-            if (tag.isEmpty() || tag.size() > 16)
+        if (m_type.endsWith(QLatin1String("gcm")) || isCCM()) {
+            const auto tagSize = tag.size();
+            const bool validTag = isCCM() ? tagSize >= 4 && tagSize <= 16 && tagSize % 2 == 0
+                                         : tagSize == 4 || tagSize == 8 || (tagSize >= 12 && tagSize <= 16);
+            if (!validTag || iv.isEmpty() ||
+                EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_IVLEN, iv.size(), nullptr) != 1)
                 return;
-#endif
-            if (iv.isEmpty() || EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_IVLEN, iv.size(), nullptr) != 1)
+            // CCM authenticates during the data update, so configure its
+            // tag before initializing the key/nonce, not at finalization.
+            if (isCCM() && (iv.size() < 7 || iv.size() > 13 ||
+                EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, tagSize,
+                                    encrypt ? nullptr : m_tag.data()) != 1))
                 return;
         } else {
             const int ivLength = EVP_CIPHER_CTX_iv_length(m_context);
@@ -1941,6 +1951,8 @@ public:
         // there is nothing to encrypt.
         if (0 == in.size())
             return true;
+        if (isCCM())
+            return ccmUpdate(in, out);
 
         out->resize(in.size() + blockSize());
         int resultLength;
@@ -1965,6 +1977,11 @@ public:
     {
         if (!m_ready)
             return false;
+        // Even an empty CCM message must be authenticated. A non-null
+        // input/output pointer distinguishes this operation from the
+        // separate length announcement.
+        if (isCCM() && !m_ccmUpdated && !ccmUpdate(SecureArray(), out))
+            return false;
 
         out->resize(blockSize());
         int resultLength;
@@ -1978,8 +1995,8 @@ public:
                 }
             }
         } else {
-            if (m_tag.size() && (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm")))) {
-                if (0 == EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, m_tag.size(), m_tag.data())) {
+            if (m_type.endsWith(QLatin1String("gcm"))) {
+                if (1 != EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, m_tag.size(), m_tag.data())) {
                     return false;
                 }
             }
@@ -1991,6 +2008,37 @@ public:
         return true;
     }
 
+private:
+    bool isCCM() const
+    {
+        return m_type.endsWith(QLatin1String("ccm"));
+    }
+
+    bool ccmUpdate(const SecureArray &in, SecureArray *out)
+    {
+        if (m_ccmUpdated) {
+            m_ready = false;
+            out->clear();
+            return false;
+        }
+        m_ccmUpdated = true;
+        const int size = in.size();
+        unsigned char dummy = 0;
+        int written = 0;
+        out->resize(size);
+        const auto *input = size ? reinterpret_cast<const unsigned char *>(in.constData()) : &dummy;
+        auto *output = size ? reinterpret_cast<unsigned char *>(out->data()) : &dummy;
+        // The CCM message length must precede its single data update.
+        if (EVP_CipherUpdate(m_context, nullptr, &written, nullptr, size) != 1 ||
+            EVP_CipherUpdate(m_context, output, &written, input, size) != 1 || written != size) {
+            m_ready = false;
+            out->clear();
+            return false;
+        }
+        return true;
+    }
+
+public:
     // Change cipher names
     KeyLength keyLength() const override
     {
@@ -2024,6 +2072,7 @@ protected:
     QString           m_type;
     AuthTag           m_tag;
     bool              m_ready = false;
+    bool              m_ccmUpdated = false;
 };
 
 static QStringList all_hash_types()

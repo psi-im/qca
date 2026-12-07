@@ -455,14 +455,24 @@ int Cipher::blockSize() const
 AuthTag Cipher::tag() const
 {
     const auto *ctx = static_cast<const CipherContext *>(context());
+    if ((d->mode == GCM || d->mode == CCM) && d->dir == Encode && !d->done)
+        return AuthTag();
     return d->ok && ctx ? ctx->tag() : AuthTag();
 }
 
 void Cipher::clear()
 {
     auto *ctx = static_cast<CipherContext *>(context());
-    d->ok     = ctx && d->configured;
-    d->done   = !d->ok;
+    d->ok = ctx && d->configured;
+    if (d->ok && (d->mode == GCM || d->mode == CCM)) {
+        const auto size = d->tag.size();
+        const bool validSize = d->mode == GCM ? (size == 4 || size == 8 || (size >= 12 && size <= 16))
+                                              : (size >= 4 && size <= 16 && size % 2 == 0);
+        d->ok = validSize && !d->iv.isEmpty() && (d->dir == Encode || d->dir == Decode);
+        if (d->mode == CCM)
+            d->ok = d->ok && d->iv.size() >= 7 && d->iv.size() <= 13;
+    }
+    d->done = !d->ok;
     if (d->ok)
         ctx->setup(d->dir, d->key, d->iv, d->tag);
 }
@@ -508,6 +518,8 @@ void Cipher::setup(Direction dir, const SymmetricKey &key, const InitializationV
     d->key        = key;
     d->iv         = iv;
     d->tag        = tag;
+    if (dir == Encode && (d->mode == GCM || d->mode == CCM) && d->tag.isEmpty())
+        d->tag = AuthTag(16);
     d->configured = true;
     clear();
 }
