@@ -465,6 +465,9 @@ void Cipher::clear()
     auto *ctx = static_cast<CipherContext *>(context());
     d->ok = ctx && d->configured;
     if (d->ok && (d->mode == GCM || d->mode == CCM)) {
+        // Enforce the provider-independent AEAD contract here. Native APIs
+        // may accept additional tag lengths; providers need not repeat
+        // these mode-specific constraints.
         const auto size = d->tag.size();
         const bool validSize = d->mode == GCM ? (size == 4 || size == 8 || (size >= 12 && size <= 16))
                                               : (size >= 4 && size <= 16 && size % 2 == 0);

@@ -1896,19 +1896,23 @@ public:
 
         const auto *ivData = reinterpret_cast<const unsigned char *>(iv.constData());
         if (m_type.endsWith(QLatin1String("gcm")) || isCCM()) {
-            const auto tagSize = tag.size();
-            const bool validTag = isCCM() ? tagSize >= 4 && tagSize <= 16 && tagSize % 2 == 0
-                                         : tagSize == 4 || tagSize == 8 || (tagSize >= 12 && tagSize <= 16);
-            if (!validTag || iv.isEmpty() ||
+            // Cipher::clear() enforces the portable AEAD parameter policy.
+            // Reject missing buffers even for direct context use: a null
+            // IV can mean "leave IV unchanged", and a missing tag must
+            // never turn AEAD into unauthenticated encryption.
+            // Leave native length validation to EVP.
+            if (tag.isEmpty() || iv.isEmpty() ||
                 EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_IVLEN, iv.size(), nullptr) != 1)
                 return;
             // CCM authenticates during the data update, so configure its
             // tag before initializing the key/nonce, not at finalization.
-            if (isCCM() && (iv.size() < 7 || iv.size() > 13 ||
-                EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, tagSize,
-                                    encrypt ? nullptr : m_tag.data()) != 1))
+            if (isCCM() &&
+                EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, tag.size(),
+                                    encrypt ? nullptr : m_tag.data()) != 1)
                 return;
         } else {
+            // EVP_CipherInit_ex receives a pointer, not the buffer size.
+            // Check the fixed-length IV before handing it to the native API.
             const int ivLength = EVP_CIPHER_CTX_iv_length(m_context);
             if (ivLength < 0 || (ivLength > 0 && iv.size() != ivLength))
                 return;
@@ -1944,6 +1948,7 @@ public:
 
     bool update(const SecureArray &in, SecureArray *out) override
     {
+        // EVP's length and output-size parameters are int-sized.
         if (!m_ready || in.size() > std::numeric_limits<int>::max() - blockSize())
             return false;
 
@@ -1956,19 +1961,9 @@ public:
 
         out->resize(in.size() + blockSize());
         int resultLength;
-        if (Encode == m_direction) {
-            if (0 ==
-                EVP_EncryptUpdate(
-                    m_context, (unsigned char *)out->data(), &resultLength, (unsigned char *)in.data(), in.size())) {
-                return false;
-            }
-        } else {
-            if (0 ==
-                EVP_DecryptUpdate(
-                    m_context, (unsigned char *)out->data(), &resultLength, (unsigned char *)in.data(), in.size())) {
-                return false;
-            }
-        }
+        if (EVP_CipherUpdate(m_context, reinterpret_cast<unsigned char *>(out->data()), &resultLength,
+                             reinterpret_cast<const unsigned char *>(in.constData()), in.size()) != 1)
+            return false;
         out->resize(resultLength);
         return true;
     }
@@ -1983,27 +1978,23 @@ public:
         if (isCCM() && !m_ccmUpdated && !ccmUpdate(SecureArray(), out))
             return false;
 
+        const bool gcm = m_type.endsWith(QLatin1String("gcm"));
+        // GCM verifies its expected tag in EVP_CipherFinal_ex. CCM has
+        // already authenticated its data in ccmUpdate().
+        if (m_direction == Decode && gcm &&
+            EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, m_tag.size(), m_tag.data()) != 1)
+            return false;
+
         out->resize(blockSize());
         int resultLength;
-        if (Encode == m_direction) {
-            if (0 == EVP_EncryptFinal_ex(m_context, (unsigned char *)out->data(), &resultLength)) {
-                return false;
-            }
-            if (m_tag.size() && (m_type.endsWith(QLatin1String("gcm")) || m_type.endsWith(QLatin1String("ccm")))) {
-                if (0 == EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_GET_TAG, m_tag.size(), m_tag.data())) {
-                    return false;
-                }
-            }
-        } else {
-            if (m_type.endsWith(QLatin1String("gcm"))) {
-                if (1 != EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_SET_TAG, m_tag.size(), m_tag.data())) {
-                    return false;
-                }
-            }
-            if (0 == EVP_DecryptFinal_ex(m_context, (unsigned char *)out->data(), &resultLength)) {
-                return false;
-            }
-        }
+        if (EVP_CipherFinal_ex(m_context, reinterpret_cast<unsigned char *>(out->data()), &resultLength) != 1)
+            return false;
+
+        // setup() requires a nonempty tag for AEAD. Never skip this call
+        // based on its length; EVP validates the requested output size.
+        if (m_direction == Encode && (gcm || isCCM()) &&
+            EVP_CIPHER_CTX_ctrl(m_context, EVP_CTRL_AEAD_GET_TAG, m_tag.size(), m_tag.data()) != 1)
+            return false;
         out->resize(resultLength);
         return true;
     }

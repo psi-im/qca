@@ -747,9 +747,10 @@ public:
        \param iv the InitializationVector to use (not used for ECB mode)
        \param tag the AuthTag to use (only for GCM and CCM modes).
        The supplied tag must not be empty. Encryption without a tag
-       argument uses a 16-byte tag; decryption requires the expected tag. GCM accepts 4, 8, or 12-16 bytes, and CCM accepts
-       even lengths from 4 to 16 bytes. Use the protocol's fixed tag
-       length (preferably 16 bytes), not a length selected by untrusted input
+       argument uses a 16-byte tag; decryption requires the expected tag.
+       GCM accepts 4, 8, or 12-16 bytes, and CCM accepts even lengths from
+       4 to 16 bytes. Use the protocol's fixed tag length (preferably
+       16 bytes), not a length selected by untrusted input.
        \param provider the name of the Provider to use
 
        \note Padding only applies to CBC and ECB modes.  CFB and OFB
@@ -897,9 +898,10 @@ public:
        \param iv the InitializationVector to use (not used for ECB Mode)
        \param tag the AuthTag to use (only for GCM and CCM modes).
        The supplied tag must not be empty. Encryption without a tag
-       argument uses a 16-byte tag; decryption requires the expected tag. GCM accepts 4, 8, or 12-16 bytes, and CCM accepts
-       even lengths from 4 to 16 bytes. Use the protocol's fixed tag
-       length (preferably 16 bytes), not a length selected by untrusted input
+       argument uses a 16-byte tag; decryption requires the expected tag.
+       GCM accepts 4, 8, or 12-16 bytes, and CCM accepts even lengths from
+       4 to 16 bytes. Use the protocol's fixed tag length (preferably
+       16 bytes), not a length selected by untrusted input.
 
        \note You should not leave iv empty for any Mode except ECB.
     */

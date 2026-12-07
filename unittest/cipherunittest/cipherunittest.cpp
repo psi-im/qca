@@ -632,6 +632,19 @@ void testCCM(const QString &type, const QStringList &providers)
         dec.setup(QCA::Decode, key, iv, QCA::AuthTag(wrongTag));
         QVERIFY(dec.process(ciphertext).isEmpty());
         QVERIFY(!dec.ok());
+        // The public AEAD policy is independent of the native backend.
+        for (int size : {0, 3, 5, 17}) {
+            dec.setup(QCA::Decode, key, iv, QCA::AuthTag(size));
+            QVERIFY(!dec.ok());
+            QVERIFY(dec.process(ciphertext).isEmpty());
+            QVERIFY(!dec.ok());
+        }
+        for (int size : {0, 6, 14}) {
+            dec.setup(QCA::Decode, key, QCA::InitializationVector(QByteArray(size, 'i')), QCA::AuthTag(tag));
+            QVERIFY(!dec.ok());
+            QVERIFY(dec.process(ciphertext).isEmpty());
+            QVERIFY(!dec.ok());
+        }
         dec.setup(QCA::Decode, key, iv, QCA::AuthTag(tag));
         QCOMPARE(dec.process(ciphertext).toByteArray(), plaintext);
         QVERIFY(dec.ok());
