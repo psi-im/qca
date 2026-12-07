@@ -1186,10 +1186,15 @@ void BaseOsslTLSContext::getCert()
                 return;
             }
             MyCertContext *cc = new MyCertContext(provider());
-            cc->fromX509(x);
-            // SSL_get_peer_certificate() returns an owned reference. fromX509()
-            // takes its own reference, so release the one returned by OpenSSL.
+            const bool parsed = cc->fromX509(x);
+            // SSL_get_peer_certificate() returns an owned reference.
             X509_free(x);
+            if (!parsed) {
+                delete cc;
+                vr = code;
+                peercert = Certificate();
+                return;
+            }
             Certificate cert;
             cert.change(cc);
             chain += cert;
@@ -1198,7 +1203,12 @@ void BaseOsslTLSContext::getCert()
         for (int n = 0; n < sk_X509_num(x_chain); ++n) {
             X509          *x  = sk_X509_value(x_chain, n);
             MyCertContext *cc = new MyCertContext(provider());
-            cc->fromX509(x);
+            if (!cc->fromX509(x)) {
+                delete cc;
+                vr = code;
+                peercert = Certificate();
+                return;
+            }
             Certificate cert;
             cert.change(cc);
             chain += cert;

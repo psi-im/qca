@@ -323,9 +323,13 @@ QCA::SignatureAlgorithm signatureAlgorithmFromX509Alg(const X509_ALGOR *algorith
 
 // If you get any more crashes in this code, please provide a copy
 // of the cert to bradh AT frogmouth.net
-static QByteArray get_cert_issuer_key_id(const X509_EXTENSION *ex)
+static QByteArray get_cert_issuer_key_id(const X509_EXTENSION *ex, bool &valid)
 {
     AUTHORITY_KEYID *akid = (AUTHORITY_KEYID *)our_X509V3_EXT_d2i(ex);
+    if (!akid) {
+        valid = false;
+        return {};
+    }
     QByteArray       out;
     if (akid->keyid)
         out = qca_ASN1_STRING_toByteArray(akid->keyid);
@@ -345,6 +349,8 @@ static QDateTime ASN1_UTCTIME_QDateTime(const ASN1_UTCTIME *asn1_tm)
         return {};
     return QDateTime::fromSecsSinceEpoch(seconds, TimeZoneUTC);
 #elif defined(LIBRESSL_VERSION_NUMBER)
+    if (!asn1_tm)
+        return {};
     auto d = QByteArray::fromRawData(reinterpret_cast<const char *>(asn1_tm->data), asn1_tm->length);
     if (d.size() < 10)
         return QDateTime();
@@ -415,8 +421,9 @@ static QDateTime ASN1_UTCTIME_QDateTime(const ASN1_UTCTIME *asn1_tm)
                      tzInd ? Qt::OffsetFromUTC : Qt::LocalTime,
                      tzOffset);
 #else
-    struct tm t;
-    ASN1_TIME_to_tm(asn1_tm, &t);
+    struct tm t {};
+    if (!asn1_tm || ASN1_TIME_to_tm(asn1_tm, &t) != 1)
+        return {};
     return QDateTime(
         QDate(1900 + t.tm_year, t.tm_mon + 1, t.tm_mday), QTime(t.tm_hour, t.tm_min, t.tm_sec), TimeZoneUTC);
 #endif
@@ -525,15 +532,18 @@ static CertificateInfo get_cert_name(const X509_NAME *name)
     return info;
 }
 
-static void get_basic_constraints(const X509_EXTENSION *ex, bool *ca, int *pathlen)
+static void get_basic_constraints(const X509_EXTENSION *ex, bool *ca, int *pathlen, bool &valid)
 {
-    BASIC_CONSTRAINTS *bs = (BASIC_CONSTRAINTS *)our_X509V3_EXT_d2i(ex);
-    *ca                   = (bs->ca ? true : false);
-    if (bs->pathlen)
-        *pathlen = ASN1_INTEGER_get(bs->pathlen);
-    else
-        *pathlen = 0;
-    BASIC_CONSTRAINTS_free(bs);
+    const std::unique_ptr<BASIC_CONSTRAINTS, decltype(&BASIC_CONSTRAINTS_free)> bs(
+        static_cast<BASIC_CONSTRAINTS *>(our_X509V3_EXT_d2i(ex)), BASIC_CONSTRAINTS_free);
+    if (!bs) {
+        valid = false;
+        return;
+    }
+    *ca = bs->ca != 0;
+    *pathlen = bs->pathlen ? nonNegativeAsn1IntegerToInt(bs->pathlen) : 0;
+    if (*pathlen < 0)
+        valid = false;
 }
 
 static GENERAL_NAME *find_next_general_name(GENERAL_NAMES *names, int type, int *pos)
@@ -647,10 +657,14 @@ static void try_get_general_name(GENERAL_NAMES *names, const CertificateInfoType
     }
 }
 
-static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex)
+static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
 {
     CertificateInfo info;
     GENERAL_NAMES  *gn = (GENERAL_NAMES *)our_X509V3_EXT_d2i(ex);
+    if (!gn) {
+        valid = false;
+        return {};
+    }
     try_get_general_name(gn, Email, &info);
     try_get_general_name(gn, URI, &info);
     try_get_general_name(gn, DNS, &info);
@@ -835,7 +849,7 @@ static X509_EXTENSION *new_cert_key_usage(const Constraints &constraints)
     return ex;
 }
 
-static Constraints get_cert_key_usage(const X509_EXTENSION *ex)
+static Constraints get_cert_key_usage(const X509_EXTENSION *ex, bool &valid)
 {
     Constraints constraints;
     int         bit_table[9] = {DigitalSignature,
@@ -849,6 +863,10 @@ static Constraints get_cert_key_usage(const X509_EXTENSION *ex)
                                 DecipherOnly};
 
     ASN1_BIT_STRING *keyusage = (ASN1_BIT_STRING *)our_X509V3_EXT_d2i(ex);
+    if (!keyusage) {
+        valid = false;
+        return {};
+    }
     for (int n = 0; n < 9; ++n) {
         if (ASN1_BIT_STRING_get_bit(keyusage, n))
             constraints += ConstraintType((ConstraintTypeKnown)bit_table[n]);
@@ -909,11 +927,15 @@ static X509_EXTENSION *new_cert_ext_key_usage(const Constraints &constraints)
     return ex;
 }
 
-static Constraints get_cert_ext_key_usage(const X509_EXTENSION *ex)
+static Constraints get_cert_ext_key_usage(const X509_EXTENSION *ex, bool &valid)
 {
     Constraints constraints;
 
     EXTENDED_KEY_USAGE *extkeyusage = (EXTENDED_KEY_USAGE *)our_X509V3_EXT_d2i(ex);
+    if (!extkeyusage) {
+        valid = false;
+        return {};
+    }
     for (int n = 0; n < sk_ASN1_OBJECT_num(extkeyusage); ++n) {
         ASN1_OBJECT *obj = sk_ASN1_OBJECT_value(extkeyusage, n);
         int          nid = OBJ_obj2nid(obj);
@@ -983,10 +1005,14 @@ static X509_EXTENSION *new_cert_policies(const QStringList &policies)
     return ex;
 }
 
-static QStringList get_cert_policies(const X509_EXTENSION *ex)
+static QStringList get_cert_policies(const X509_EXTENSION *ex, bool &valid)
 {
     QStringList out;
     STACK_OF(POLICYINFO) *pols = (STACK_OF(POLICYINFO) *)our_X509V3_EXT_d2i(ex);
+    if (!pols) {
+        valid = false;
+        return {};
+    }
     for (int n = 0; n < sk_POLICYINFO_num(pols); ++n) {
         POLICYINFO *pol = sk_POLICYINFO_value(pols, n);
         QByteArray  buf(128, 0);
@@ -998,9 +1024,13 @@ static QStringList get_cert_policies(const X509_EXTENSION *ex)
     return out;
 }
 
-static QByteArray get_cert_subject_key_id(const X509_EXTENSION *ex)
+static QByteArray get_cert_subject_key_id(const X509_EXTENSION *ex, bool &valid)
 {
     ASN1_OCTET_STRING *skid = (ASN1_OCTET_STRING *)our_X509V3_EXT_d2i(ex);
+    if (!skid) {
+        valid = false;
+        return {};
+    }
     const QByteArray   out  = qca_ASN1_STRING_toByteArray(skid);
     ASN1_OCTET_STRING_free(skid);
     return out;
@@ -1093,8 +1123,10 @@ ConvertResult MyCertContext::fromDER(const QByteArray &a)
 {
     _props          = CertContextProps();
     ConvertResult r = item.fromDER(a, X509Item::TypeCert);
-    if (r == ConvertGood)
-        make_props();
+    if (r == ConvertGood && !make_props()) {
+        item.reset();
+        return ErrorDecode;
+    }
     return r;
 }
 
@@ -1102,16 +1134,24 @@ ConvertResult MyCertContext::fromPEM(const QString &s)
 {
     _props          = CertContextProps();
     ConvertResult r = item.fromPEM(s, X509Item::TypeCert);
-    if (r == ConvertGood)
-        make_props();
+    if (r == ConvertGood && !make_props()) {
+        item.reset();
+        return ErrorDecode;
+    }
     return r;
 }
 
-void MyCertContext::fromX509(X509 *x)
+bool MyCertContext::fromX509(X509 *x)
 {
-    X509_up_ref(x);
+    if (!x || X509_up_ref(x) != 1)
+        return false;
+    item.reset();
+    _props = CertContextProps();
     item.cert = x;
-    make_props();
+    if (make_props())
+        return true;
+    item.reset();
+    return false;
 }
 
 bool MyCertContext::createSelfSigned(const CertificateOptions &opts, const PKeyContext &priv)
@@ -1221,8 +1261,10 @@ bool MyCertContext::createSelfSigned(const CertificateOptions &opts, const PKeyC
     }
 
     item.cert = x;
-    make_props();
-    return true;
+    if (make_props())
+        return true;
+    item.reset();
+    return false;
 }
 
 const CertContextProps *MyCertContext::props() const
@@ -1306,8 +1348,9 @@ bool MyCertContext::isIssuerOf(const CertContext *other) const
     return ok;
 }
 
-void MyCertContext::make_props()
+bool MyCertContext::make_props()
 {
+    bool valid = true;
     X509            *x = item.cert;
     CertContextProps p;
 
@@ -1338,42 +1381,42 @@ void MyCertContext::make_props()
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            get_basic_constraints(ex, &p.isCA, &p.pathLimit);
+            get_basic_constraints(ex, &p.isCA, &p.pathLimit, valid);
     }
 
     pos = X509_get_ext_by_NID(x, NID_subject_alt_name, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            subject.unite(get_cert_alt_name(ex));
+            subject.unite(get_cert_alt_name(ex, valid));
     }
 
     pos = X509_get_ext_by_NID(x, NID_issuer_alt_name, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            issuer.unite(get_cert_alt_name(ex));
+            issuer.unite(get_cert_alt_name(ex, valid));
     }
 
     pos = X509_get_ext_by_NID(x, NID_key_usage, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            p.constraints = get_cert_key_usage(ex);
+            p.constraints = get_cert_key_usage(ex, valid);
     }
 
     pos = X509_get_ext_by_NID(x, NID_ext_key_usage, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            p.constraints += get_cert_ext_key_usage(ex);
+            p.constraints += get_cert_ext_key_usage(ex, valid);
     }
 
     pos = X509_get_ext_by_NID(x, NID_certificate_policies, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            p.policies = get_cert_policies(ex);
+            p.policies = get_cert_policies(ex, valid);
     }
 
     const ASN1_BIT_STRING *signature    = nullptr;
@@ -1387,14 +1430,14 @@ void MyCertContext::make_props()
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            p.subjectId += get_cert_subject_key_id(ex);
+            p.subjectId += get_cert_subject_key_id(ex, valid);
     }
 
     pos = X509_get_ext_by_NID(x, NID_authority_key_identifier, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_get_ext(x, pos);
         if (ex)
-            p.issuerId += get_cert_issuer_key_id(ex);
+            p.issuerId += get_cert_issuer_key_id(ex, valid);
     }
 
     // FIXME: super hack
@@ -1404,7 +1447,12 @@ void MyCertContext::make_props()
     opts.setInfo(issuer);
     p.issuer = opts.infoOrdered();
 
+    if (!valid) {
+        qWarning("qca-ossl: invalid encoded certificate, CSR or CRL extension");
+        return false;
+    }
     _props = p;
+    return true;
     // printf("[%p] made props: [%s]\n", this, qPrintable(_props.subject[CommonName].value()));
 }
 
@@ -1673,24 +1721,35 @@ ConvertResult MyCRLContext::fromDER(const QByteArray &a)
 {
     _props          = CRLContextProps();
     ConvertResult r = item.fromDER(a, X509Item::TypeCRL);
-    if (r == ConvertGood)
-        make_props();
+    if (r == ConvertGood && !make_props()) {
+        item.reset();
+        return ErrorDecode;
+    }
     return r;
 }
 
 ConvertResult MyCRLContext::fromPEM(const QString &s)
 {
+    _props = CRLContextProps();
     ConvertResult r = item.fromPEM(s, X509Item::TypeCRL);
-    if (r == ConvertGood)
-        make_props();
+    if (r == ConvertGood && !make_props()) {
+        item.reset();
+        return ErrorDecode;
+    }
     return r;
 }
 
-void MyCRLContext::fromX509(X509_CRL *x)
+bool MyCRLContext::fromX509(X509_CRL *x)
 {
-    X509_CRL_up_ref(x);
+    if (!x || X509_CRL_up_ref(x) != 1)
+        return false;
+    item.reset();
+    _props = CRLContextProps();
     item.crl = x;
-    make_props();
+    if (make_props())
+        return true;
+    item.reset();
+    return false;
 }
 
 const CRLContextProps *MyCRLContext::props() const
@@ -1723,8 +1782,9 @@ bool MyCRLContext::compare(const CRLContext *other) const
     return true;
 }
 
-void MyCRLContext::make_props()
+bool MyCRLContext::make_props()
 {
+    bool valid = true;
     X509_CRL *x = item.crl;
 
     CRLContextProps p;
@@ -1740,7 +1800,11 @@ void MyCRLContext::make_props()
 
     for (int i = 0; i < sk_X509_REVOKED_num(revokeStack); ++i) {
         X509_REVOKED         *rev    = sk_X509_REVOKED_value(revokeStack, i);
-        BigInteger            serial = bn2bi_free(ASN1_INTEGER_to_BN(X509_REVOKED_get0_serialNumber(rev), nullptr));
+        const std::unique_ptr<BIGNUM, decltype(&BN_free)> serialBn(
+            ASN1_INTEGER_to_BN(X509_REVOKED_get0_serialNumber(rev), nullptr), BN_free);
+        if (!serialBn)
+            return false;
+        BigInteger serial = bn2bi(serialBn.get());
         QDateTime             time   = ASN1_UTCTIME_QDateTime(X509_REVOKED_get0_revocationDate(rev));
         QCA::CRLEntry::Reason reason = QCA::CRLEntry::Unspecified;
         int                   pos    = X509_REVOKED_get_ext_by_NID(rev, NID_crl_reason, -1);
@@ -1748,6 +1812,10 @@ void MyCRLContext::make_props()
             const X509_EXTENSION *ex = X509_REVOKED_get_ext(rev, pos);
             if (ex) {
                 ASN1_ENUMERATED *result = (ASN1_ENUMERATED *)our_X509V3_EXT_d2i(ex);
+                if (!result) {
+                    qWarning("qca-ossl: invalid encoded CRL reason");
+                    return false;
+                }
                 switch (ASN1_ENUMERATED_get(result)) {
                 case CRL_REASON_UNSPECIFIED:
                     reason = QCA::CRLEntry::Unspecified;
@@ -1801,7 +1869,7 @@ void MyCRLContext::make_props()
     if (pos != -1) {
         const X509_EXTENSION *ex = X509_CRL_get_ext(x, pos);
         if (ex)
-            p.issuerId += get_cert_issuer_key_id(ex);
+            p.issuerId += get_cert_issuer_key_id(ex, valid);
     }
 
     p.number = -1;
@@ -1810,6 +1878,10 @@ void MyCRLContext::make_props()
         const X509_EXTENSION *ex = X509_CRL_get_ext(x, pos);
         if (ex) {
             ASN1_INTEGER *result = (ASN1_INTEGER *)our_X509V3_EXT_d2i(ex);
+            if (!result) {
+                qWarning("qca-ossl: invalid encoded CRL number");
+                return false;
+            }
             p.number             = ASN1_INTEGER_get(result);
             ASN1_INTEGER_free(result);
         }
@@ -1820,7 +1892,12 @@ void MyCRLContext::make_props()
     opts.setInfo(issuer);
     p.issuer = opts.infoOrdered();
 
+    if (!valid) {
+        qWarning("qca-ossl: invalid encoded certificate, CSR or CRL extension");
+        return false;
+    }
     _props = p;
+    return true;
 }
 
 //----------------------------------------------------------------------------
@@ -1848,10 +1925,10 @@ CertContext *MyCAContext::certificate() const
 {
     if (!caCert.cert || !privateKey)
         return nullptr;
-    MyCertContext *cert = new MyCertContext(provider());
-
-    cert->fromX509(caCert.cert);
-    return cert;
+    auto cert = std::make_unique<MyCertContext>(provider());
+    if (!cert->fromX509(caCert.cert))
+        return nullptr;
+    return cert.release();
 }
 
 CertContext *MyCAContext::createCertificate(const PKeyContext &pub, const CertificateOptions &opts) const
@@ -1959,7 +2036,8 @@ CertContext *MyCAContext::signRequest(const CSRContext &req, const QDateTime &no
         return nullptr;
     }
     auto cert = std::make_unique<MyCertContext>(provider());
-    cert->fromX509(x.get());
+    if (!cert->fromX509(x.get()))
+        return nullptr;
     return cert.release();
 }
 
@@ -2012,8 +2090,10 @@ ConvertResult MyCSRContext::fromDER(const QByteArray &a)
 {
     _props          = CertContextProps();
     ConvertResult r = item.fromDER(a, X509Item::TypeReq);
-    if (r == ConvertGood)
-        make_props();
+    if (r == ConvertGood && !make_props()) {
+        item.reset();
+        return ErrorDecode;
+    }
     return r;
 }
 
@@ -2021,8 +2101,10 @@ ConvertResult MyCSRContext::fromPEM(const QString &s)
 {
     _props          = CertContextProps();
     ConvertResult r = item.fromPEM(s, X509Item::TypeReq);
-    if (r == ConvertGood)
-        make_props();
+    if (r == ConvertGood && !make_props()) {
+        item.reset();
+        return ErrorDecode;
+    }
     return r;
 }
 
@@ -2123,8 +2205,10 @@ bool MyCSRContext::createRequest(const CertificateOptions &opts, const PKeyConte
     }
 
     item.req = x;
-    make_props();
-    return true;
+    if (make_props())
+        return true;
+    item.reset();
+    return false;
 }
 
 const CertContextProps *MyCSRContext::props() const
@@ -2171,8 +2255,9 @@ ConvertResult MyCSRContext::fromSPKAC(const QString &s)
     return ErrorDecode;
 }
 
-void MyCSRContext::make_props()
+bool MyCSRContext::make_props()
 {
+    bool valid = true;
     X509_REQ        *x = item.req;
     CertContextProps p;
 
@@ -2185,6 +2270,14 @@ void MyCSRContext::make_props()
     subject = get_cert_name(X509_REQ_get_subject_name(x));
 
     STACK_OF(X509_EXTENSION) *exts = X509_REQ_get_extensions(x);
+    if (!exts && (X509_REQ_get_attr_by_NID(x, NID_ext_req, -1) >= 0
+#ifdef NID_ms_ext_req
+                  || X509_REQ_get_attr_by_NID(x, NID_ms_ext_req, -1) >= 0
+#endif
+                  )) {
+        qWarning("qca-ossl: invalid encoded CSR extension request");
+        return false;
+    }
 
     p.isCA      = false;
     p.pathLimit = 0;
@@ -2192,35 +2285,35 @@ void MyCSRContext::make_props()
     if (pos != -1) {
         const X509_EXTENSION *ex = X509v3_get_ext(exts, pos);
         if (ex)
-            get_basic_constraints(ex, &p.isCA, &p.pathLimit);
+            get_basic_constraints(ex, &p.isCA, &p.pathLimit, valid);
     }
 
     pos = X509v3_get_ext_by_NID(exts, NID_subject_alt_name, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509v3_get_ext(exts, pos);
         if (ex)
-            subject.unite(get_cert_alt_name(ex));
+            subject.unite(get_cert_alt_name(ex, valid));
     }
 
     pos = X509v3_get_ext_by_NID(exts, NID_key_usage, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509v3_get_ext(exts, pos);
         if (ex)
-            p.constraints = get_cert_key_usage(ex);
+            p.constraints = get_cert_key_usage(ex, valid);
     }
 
     pos = X509v3_get_ext_by_NID(exts, NID_ext_key_usage, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509v3_get_ext(exts, pos);
         if (ex)
-            p.constraints += get_cert_ext_key_usage(ex);
+            p.constraints += get_cert_ext_key_usage(ex, valid);
     }
 
     pos = X509v3_get_ext_by_NID(exts, NID_certificate_policies, -1);
     if (pos != -1) {
         const X509_EXTENSION *ex = X509v3_get_ext(exts, pos);
         if (ex)
-            p.policies = get_cert_policies(ex);
+            p.policies = get_cert_policies(ex, valid);
     }
 
     sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
@@ -2237,7 +2330,12 @@ void MyCSRContext::make_props()
     opts.setInfo(subject);
     p.subject = opts.infoOrdered();
 
+    if (!valid) {
+        qWarning("qca-ossl: invalid encoded certificate, CSR or CRL extension");
+        return false;
+    }
     _props = p;
+    return true;
 }
 
 }

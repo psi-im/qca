@@ -855,6 +855,21 @@ void CertUnitTest::generatedSignatures()
     const auto badRequest = QCA::CertificateRequest::fromDER(badDer, nullptr, provider);
     QVERIFY(badRequest.isNull() || authority.signRequest(badRequest, now.addDays(1)).isNull());
 
+    // Corrupt the Basic Constraints payload but preserve the surrounding DER.
+    const auto basicConstraints = QByteArray::fromHex("0603551d130101ff04023000");
+    for (bool csr : {true, false}) {
+        auto der = csr ? request.toDER() : signedCertificate.toDER();
+        const auto pos = der.indexOf(basicConstraints);
+        QVERIFY(pos >= 0);
+        der[pos + basicConstraints.size() - 2] = char(0x31); // SET, not SEQUENCE
+        QCA::ConvertResult status = QCA::ConvertGood;
+        if (csr)
+            QVERIFY(QCA::CertificateRequest::fromDER(der, &status, provider).isNull());
+        else
+            QVERIFY(QCA::Certificate::fromDER(der, &status, provider).isNull());
+        QCOMPARE(status, QCA::ErrorDecode);
+    }
+
     // Independently verify the generated signatures under an OpenSSL
     // authentication level that rejects SHA-1 certificate signatures.
     // This optional CLI check does not add a dependency to other providers.
