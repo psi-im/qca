@@ -47,7 +47,11 @@ contracts, assumptions and limits.
   Measure relevant hot paths and bulk operations when changing their
   implementation. Do not sacrifice cryptographic security or side-channel
   resistance for speed.
-
+- Avoid avoidable heap allocations, copies, string conversions and repeated
+  algorithm-name parsing, especially in hot paths, setup/reset and clone.
+  Use literal names in the native API's encoding, non-owning views where
+  supported, and reusable contexts instead of constructing temporary objects.
+  Check adjacent code for the same inefficiencies when optimizing a path.
 
 - Do not introduce application-specific behavior or special cases. Add a
   reusable capability or fix the relevant library/provider contract instead.
