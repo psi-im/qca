@@ -99,104 +99,130 @@ public:
     BotanHashContext(QCA::Provider *p, const QString &type)
         : QCA::HashContext(p, type)
     {
-        const QString hashName = qcaHashToBotanHash(type);
-        m_hashObj              = Botan::HashFunction::create(hashName.toStdString()).release();
-    }
-
-    ~BotanHashContext() override
-    {
-        delete m_hashObj;
+        clear();
     }
 
     bool isOk() const
     {
-        return m_hashObj;
+        return bool(m_hashObj);
     }
 
     Context *clone() const override
     {
-        return new BotanHashContext(provider(), type());
+        auto copy = std::make_unique<BotanHashContext>(provider(), type());
+        try {
+            copy->m_hashObj = m_hashObj ? m_hashObj->copy_state() : nullptr;
+        } catch (const Botan::Exception &) {
+            copy->m_hashObj.reset();
+        }
+        return copy.release();
     }
 
     void clear() override
     {
-        m_hashObj->clear();
+        try {
+            if (m_hashObj)
+                m_hashObj->clear();
+            else
+                m_hashObj = Botan::HashFunction::create(qcaHashToBotanHash(type()).toStdString());
+        } catch (const Botan::Exception &) {
+            m_hashObj.reset();
+        }
     }
 
     void update(const QCA::MemoryRegion &a) override
     {
-        m_hashObj->update((const Botan::byte *)a.data(), a.size());
+        if (!m_hashObj || a.isEmpty())
+            return;
+        try {
+            m_hashObj->update(reinterpret_cast<const Botan::byte *>(a.constData()), a.size());
+        } catch (const Botan::Exception &) {
+            m_hashObj.reset();
+        }
     }
 
     QCA::MemoryRegion final() override
     {
-        QCA::SecureArray a(m_hashObj->output_length());
-        m_hashObj->final((Botan::byte *)a.data());
-        return a;
+        if (!m_hashObj)
+            return {};
+        try {
+            QCA::SecureArray a(m_hashObj->output_length());
+            m_hashObj->final(reinterpret_cast<Botan::byte *>(a.data()));
+            return a;
+        } catch (const Botan::Exception &) {
+            m_hashObj.reset();
+            return {};
+        }
     }
 
 private:
-    Botan::HashFunction *m_hashObj;
+    std::unique_ptr<Botan::HashFunction> m_hashObj;
 };
 
-static QString qcaHmacToBotanHmac(const QString &type)
-{
-    if (type == QLatin1String("hmac(md5)"))
-        return QStringLiteral("HMAC(MD5)");
-    else if (type == QLatin1String("hmac(sha1)"))
-        return QStringLiteral("HMAC(SHA-1)");
-    else if (type == QLatin1String("hmac(sha224)"))
-        return QStringLiteral("HMAC(SHA-224)");
-    else if (type == QLatin1String("hmac(sha256)"))
-        return QStringLiteral("HMAC(SHA-256)");
-    else if (type == QLatin1String("hmac(sha384)"))
-        return QStringLiteral("HMAC(SHA-384)");
-    else if (type == QLatin1String("hmac(sha512)"))
-        return QStringLiteral("HMAC(SHA-512)");
-    else if (type == QLatin1String("hmac(ripemd160)"))
-        return QStringLiteral("HMAC(RIPEMD-160)");
-
-    return {};
-}
-
-//-----------------------------------------------------------
+// Botan's MAC interface creates an unkeyed object when cloned and does not
+// expose a state-copy operation. Compose RFC 2104 HMAC using native hash
+// states, which Botan can copy, rather than retaining the input message.
 class BotanHMACContext : public QCA::MACContext
 {
     Q_OBJECT
 public:
     BotanHMACContext(QCA::Provider *p, const QString &type)
         : QCA::MACContext(p, type)
-        , m_hashObj(Botan::MessageAuthenticationCode::create(qcaHmacToBotanHmac(type).toStdString()))
-    {
-        if (nullptr == m_hashObj) {
-            std::cout << "null context object " << qcaHmacToBotanHmac(type).toStdString() << std::endl;
-        }
-    }
-
-    ~BotanHMACContext() override
     {
     }
 
     void setup(const QCA::SymmetricKey &key) override
     {
-        // HMAC zero-pads short keys to the hash block size, so a single
-        // zero byte is equivalent to an empty key. Do not leave Botan unkeyed
-        // or accidentally retain the previous key on empty-key setup.
-        static const Botan::byte zero = 0;
-        if (key.isEmpty())
-            m_hashObj->set_key(&zero, 1);
-        else
-            m_hashObj->set_key(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
+        reset();
+        try {
+            const QString hash = type().mid(5, type().size() - 6);
+            const QString algorithm = hash == QLatin1String("sha224")
+                ? QStringLiteral("SHA-224") : qcaHashToBotanHash(hash);
+            auto inner = Botan::HashFunction::create(algorithm.toStdString());
+            if (!inner)
+                return;
+            const auto blockSize = inner->hash_block_size();
+            const auto digestSize = inner->output_length();
+            if (!blockSize || !digestSize || digestSize > blockSize)
+                return;
+
+            QCA::SecureArray normalized(key);
+            if (size_t(key.size()) > blockSize) {
+                inner->update(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
+                normalized.resize(digestSize);
+                inner->final(reinterpret_cast<Botan::byte *>(normalized.data()));
+            }
+            auto outer = inner->copy_state();
+            if (!outer)
+                return;
+            QCA::SecureArray pad(blockSize, char(0x36));
+            for (int i = 0; i < normalized.size(); ++i)
+                pad[i] ^= normalized.at(i);
+            inner->update(reinterpret_cast<const Botan::byte *>(pad.constData()), pad.size());
+            for (int i = 0; i < pad.size(); ++i)
+                pad[i] ^= char(0x36 ^ 0x5c);
+            outer->update(reinterpret_cast<const Botan::byte *>(pad.constData()), pad.size());
+            m_inner = std::move(inner);
+            m_outer = std::move(outer);
+        } catch (const Botan::Exception &) {
+            reset();
+        }
     }
 
     Context *clone() const override
     {
-        return new BotanHMACContext(provider(), type());
-    }
-
-    void clear()
-    {
-        m_hashObj->clear();
+        auto copy = std::make_unique<BotanHMACContext>(provider(), type());
+        if (m_inner && m_outer) {
+            try {
+                copy->m_inner = m_inner->copy_state();
+                copy->m_outer = m_outer->copy_state();
+                if (!copy->m_inner || !copy->m_outer)
+                    copy->reset();
+            } catch (const Botan::Exception &) {
+                copy->reset();
+            }
+        }
+        return copy.release();
     }
 
     QCA::KeyLength keyLength() const override
@@ -206,18 +232,40 @@ public:
 
     void update(const QCA::MemoryRegion &a) override
     {
-        m_hashObj->update((const Botan::byte *)a.data(), a.size());
+        if (!m_inner || a.isEmpty())
+            return;
+        try {
+            m_inner->update(reinterpret_cast<const Botan::byte *>(a.constData()), a.size());
+        } catch (const Botan::Exception &) {
+            reset();
+        }
     }
 
     void final(QCA::MemoryRegion *out) override
     {
-        QCA::SecureArray sa(m_hashObj->output_length(), 0);
-        m_hashObj->final((Botan::byte *)sa.data());
-        *out = sa;
+        *out = QCA::SecureArray();
+        if (!m_inner || !m_outer)
+            return;
+        try {
+            QCA::SecureArray digest(m_inner->output_length());
+            m_inner->final(reinterpret_cast<Botan::byte *>(digest.data()));
+            m_outer->update(reinterpret_cast<const Botan::byte *>(digest.constData()), digest.size());
+            QCA::SecureArray result(m_outer->output_length());
+            m_outer->final(reinterpret_cast<Botan::byte *>(result.data()));
+            *out = result;
+        } catch (const Botan::Exception &) {
+        }
+        reset();
     }
 
-protected:
-    std::unique_ptr<Botan::MessageAuthenticationCode> m_hashObj;
+private:
+    void reset()
+    {
+        m_inner.reset();
+        m_outer.reset();
+    }
+
+    std::unique_ptr<Botan::HashFunction> m_inner, m_outer;
 };
 
 static QString qcaPbkdfToBotanPbkdf(const QString &pbkdf)

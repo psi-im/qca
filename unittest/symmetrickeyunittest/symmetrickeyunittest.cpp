@@ -254,6 +254,8 @@ void SymmetricKeyUnitTest::providerRandom()
         if (!provider->features().contains(QStringLiteral("random")))
             continue;
         QCA::Random rng(provider->name());
+        QVERIFY(rng.provider());
+        QCOMPARE(rng.provider()->name(), provider->name());
         QCA::SecureArray bytes;
         for (int size : {1, 16, 32, 257, 65536}) {
             QVERIFY2(rng.tryNextBytes(size, bytes), qPrintable(provider->name()));
