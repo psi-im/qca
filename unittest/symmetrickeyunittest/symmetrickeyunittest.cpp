@@ -73,6 +73,7 @@ private Q_SLOTS:
     void test1();
     void randomFailure();
     void defaultRandom();
+    void providerRandom();
 #ifdef QCA_TEST_GETRANDOM
     void systemRandomFailure();
 #endif
@@ -244,6 +245,26 @@ void SymmetricKeyUnitTest::defaultRandom()
     for (int size : {1, 32, 257, 65536}) {
         QVERIFY(QCA::Random::tryRandomArray(size, bytes));
         QCOMPARE(bytes.size(), size);
+    }
+}
+
+void SymmetricKeyUnitTest::providerRandom()
+{
+    for (const auto *provider : QCA::providers()) {
+        if (!provider->features().contains(QStringLiteral("random")))
+            continue;
+        QCA::Random rng(provider->name());
+        QVERIFY(rng.provider());
+        QCOMPARE(rng.provider()->name(), provider->name());
+        QCA::SecureArray bytes;
+        for (int size : {1, 16, 32, 257, 65536}) {
+            QVERIFY2(rng.tryNextBytes(size, bytes), qPrintable(provider->name()));
+            QCOMPARE(bytes.size(), size);
+        }
+        QVERIFY(rng.tryNextBytes(0, bytes));
+        QVERIFY(bytes.isEmpty());
+        QVERIFY(!rng.tryNextBytes(-1, bytes));
+        QVERIFY(bytes.isEmpty());
     }
 }
 

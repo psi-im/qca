@@ -194,6 +194,10 @@ void MACUnitTest::HMACSHA256()
             hmac1.setup(key1);
             QCA::SecureArray data1("what do ya want for nothing?");
             hmac1.update(data1);
+            QCA::MessageAuthenticationCode partial(hmac1);
+            partial.context(); // Detach after update, preserving the keyed hash state.
+            QCOMPARE(QCA::arrayToHex(partial.final().toByteArray()),
+                     QStringLiteral("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
             QCOMPARE(QCA::arrayToHex(hmac1.final().toByteArray()),
                      QStringLiteral("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
 
