@@ -827,6 +827,14 @@ void CertUnitTest::generatedSignatures()
     QVERIFY(!request.isNull());
     QVERIFY(request.signatureAlgorithm() == QCA::EMSA3_SHA256);
 
+    auto invalidOptions = options;
+    invalidOptions.setPolicies({QStringLiteral("not-an-oid")});
+    QVERIFY(QCA::Certificate(invalidOptions, subjectKey, provider).isNull());
+    QVERIFY(QCA::CertificateRequest(invalidOptions, subjectKey, provider).isNull());
+    invalidOptions = options;
+    invalidOptions.setValidityPeriod(now.addDays(1), now);
+    QVERIFY(QCA::Certificate(invalidOptions, subjectKey, provider).isNull());
+
     const QCA::CertificateAuthority authority(ca, key, provider);
     const auto signedCertificate = authority.signRequest(request, now.addDays(1));
     QVERIFY(!signedCertificate.isNull());
