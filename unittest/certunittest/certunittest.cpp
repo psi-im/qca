@@ -824,6 +824,8 @@ void CertUnitTest::generatedSignatures()
     info.insert(QCA::IPAddress, QStringLiteral("192.0.2.42"));
     info.insert(QCA::IPAddress, QStringLiteral("2001:db8::42"));
     info.insert(QCA::DNS, QStringLiteral("example.test"));
+    info.insert(QCA::XMPP, QStringLiteral("alice@example.test"));
+    info.insert(QCA::XMPP, QStringLiteral("bob@example.test"));
     options.setInfo(info);
     options.setAsUser();
     const QCA::CertificateRequest request(options, subjectKey, provider);
@@ -833,7 +835,12 @@ void CertUnitTest::generatedSignatures()
         const auto addresses = subject.values(QCA::IPAddress);
         QCOMPARE(addresses.size(), 2);
         QVERIFY(addresses.contains(QStringLiteral("192.0.2.42")));
-        QVERIFY(addresses.contains(QStringLiteral("2001:db8:0:0:0:0:0:42")));
+        QVERIFY(addresses.contains(QStringLiteral("2001:db8::42"), Qt::CaseInsensitive) ||
+                addresses.contains(QStringLiteral("2001:db8:0:0:0:0:0:42"), Qt::CaseInsensitive));
+        const auto xmpp = subject.values(QCA::XMPP);
+        QCOMPARE(xmpp.size(), 2);
+        QVERIFY(xmpp.contains(QStringLiteral("alice@example.test")));
+        QVERIFY(xmpp.contains(QStringLiteral("bob@example.test")));
     };
     checkAddresses(request.subjectInfo());
     const QCA::Certificate selfSigned(options, subjectKey, provider);

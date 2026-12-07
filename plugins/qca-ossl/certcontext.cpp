@@ -21,6 +21,13 @@
  *
  */
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
+
 #include "certcontext.h"
 
 #include "pkeycontext.h"
@@ -547,23 +554,19 @@ static void get_basic_constraints(const X509_EXTENSION *ex, bool *ca, int *pathl
 }
 
 // RFC 5280 encodes IP addresses in SAN as exactly 4 or 16 octets.
-static QString ipaddress_bytes_to_string(const QByteArray &bytes)
+// Read the ASN.1 buffer directly and format into stack storage.
+static QString ipaddress_bytes_to_string(const ASN1_OCTET_STRING *address)
 {
-    QStringList parts;
-    if (bytes.size() == 4) {
-        for (const auto byte : bytes)
-            parts.append(QString::number(static_cast<unsigned char>(byte)));
-        return parts.join(QLatin1Char('.'));
-    }
-    if (bytes.size() == 16) {
-        for (int i = 0; i < 16; i += 2) {
-            const unsigned word = (unsigned(static_cast<unsigned char>(bytes.at(i))) << 8) |
-                static_cast<unsigned char>(bytes.at(i + 1));
-            parts.append(QString::number(word, 16));
-        }
-        return parts.join(QLatin1Char(':'));
-    }
-    return {};
+    const int size = qca_ASN1_STRING_length(address);
+    if (size != 4 && size != 16)
+        return {};
+    const auto *data = ASN1_STRING_get0_data(address);
+    if (!data)
+        return {};
+    char text[INET6_ADDRSTRLEN];
+    if (!inet_ntop(size == 4 ? AF_INET : AF_INET6, data, text, sizeof(text)))
+        return {};
+    return QString::fromLatin1(text);
 }
 
 static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
@@ -589,7 +592,7 @@ static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
             info.insert(DNS, QString::fromLatin1(qca_ASN1_STRING_toByteArray(name->d.dNSName)));
             break;
         case GEN_IPADD: {
-            const auto ip = ipaddress_bytes_to_string(qca_ASN1_STRING_toByteArray(name->d.iPAddress));
+            const auto ip = ipaddress_bytes_to_string(name->d.iPAddress);
             if (ip.isEmpty()) {
                 valid = false;
                 return {};

@@ -175,6 +175,8 @@ if(TARGET ${qca_ossl_ssl} AND TARGET ${qca_ossl_crypto})
     # Unlike package-provided targets, those omit OpenSSL's Windows system
     # libraries; the provider links OpenSSL directly and must carry them.
     target_link_libraries(qca-ossl ws2_32 crypt32 advapi32 user32 bcrypt)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
+    target_link_libraries(qca-ossl network)
   endif()
 
   if(PLUGIN_TYPE STREQUAL "STATIC" AND BUILD_OSSL_STATIC_PROVIDER)
@@ -190,6 +192,8 @@ if(TARGET ${qca_ossl_ssl} AND TARGET ${qca_ossl_crypto})
     target_link_libraries(qca-ossl-provider OpenSSL::SSL OpenSSL::Crypto)
     if(WIN32)
       target_link_libraries(qca-ossl-provider ws2_32 crypt32 advapi32 user32 bcrypt)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
+      target_link_libraries(qca-ossl-provider network)
     endif()
   endif()
 
