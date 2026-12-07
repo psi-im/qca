@@ -182,39 +182,51 @@ public:
 
     void setup(const QCA::SymmetricKey &key) override
     {
-        reset();
+        m_ready = false;
         try {
-            const QString hash = type().mid(5, type().size() - 6);
-            const QString algorithm = hash == QLatin1String("sha224")
-                ? QStringLiteral("SHA-224") : qcaHashToBotanHash(hash);
-            auto inner = Botan::HashFunction::create(algorithm.toStdString());
-            if (!inner)
+            // Native hash objects can be reused after
+            // clearing. Do not recreate them for every MAC::clear().
+            if (!m_inner || !m_outer) {
+                const QString hash = type().mid(5, type().size() - 6);
+                const QString algorithm = hash == QLatin1String("sha224")
+                    ? QStringLiteral("SHA-224") : qcaHashToBotanHash(hash);
+                m_inner = Botan::HashFunction::create(algorithm.toStdString());
+                if (!m_inner)
+                    return;
+                m_outer = m_inner->copy_state();
+                if (!m_outer) {
+                    reset();
+                    return;
+                }
+            } else {
+                m_inner->clear();
+                m_outer->clear();
+            }
+            const auto blockSize = m_inner->hash_block_size();
+            const auto digestSize = m_inner->output_length();
+            if (!blockSize || !digestSize || digestSize > blockSize) {
+                reset();
                 return;
-            const auto blockSize = inner->hash_block_size();
-            const auto digestSize = inner->output_length();
-            if (!blockSize || !digestSize || digestSize > blockSize)
-                return;
+            }
 
             QCA::SecureArray normalized;
+            const QCA::SecureArray *effectiveKey = &key;
             if (size_t(key.size()) > blockSize) {
-                inner->update(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
+                m_inner->update(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
                 normalized.resize(int(digestSize));
-                inner->final(reinterpret_cast<Botan::byte *>(normalized.data()));
-            } else {
-                normalized = key;
+                m_inner->final(reinterpret_cast<Botan::byte *>(normalized.data()));
+                effectiveKey = &normalized;
             }
-            auto outer = inner->copy_state();
-            if (!outer)
-                return;
             QCA::SecureArray pad(int(blockSize), char(0x36));
-            for (int i = 0; i < normalized.size(); ++i)
-                pad[i] ^= normalized.at(i);
-            inner->update(reinterpret_cast<const Botan::byte *>(pad.constData()), pad.size());
-            for (int i = 0; i < pad.size(); ++i)
-                pad[i] ^= char(0x36 ^ 0x5c);
-            outer->update(reinterpret_cast<const Botan::byte *>(pad.constData()), pad.size());
-            m_inner = std::move(inner);
-            m_outer = std::move(outer);
+            auto *padData = reinterpret_cast<Botan::byte *>(pad.data());
+            const auto *keyData = reinterpret_cast<const Botan::byte *>(effectiveKey->constData());
+            for (int i = 0; i < effectiveKey->size(); ++i)
+                padData[i] ^= keyData[i];
+            m_inner->update(padData, blockSize);
+            for (size_t i = 0; i < blockSize; ++i)
+                padData[i] ^= 0x36 ^ 0x5c;
+            m_outer->update(padData, blockSize);
+            m_ready = true;
         } catch (const Botan::Exception &) {
             reset();
         }
@@ -223,11 +235,12 @@ public:
     Context *clone() const override
     {
         auto copy = std::make_unique<BotanHMACContext>(provider(), type());
-        if (m_inner && m_outer) {
+        if (m_ready) {
             try {
                 copy->m_inner = m_inner->copy_state();
                 copy->m_outer = m_outer->copy_state();
-                if (!copy->m_inner || !copy->m_outer)
+                copy->m_ready = copy->m_inner && copy->m_outer;
+                if (!copy->m_ready)
                     copy->reset();
             } catch (const Botan::Exception &) {
                 copy->reset();
@@ -243,7 +256,7 @@ public:
 
     void update(const QCA::MemoryRegion &a) override
     {
-        if (!m_inner || a.isEmpty())
+        if (!m_ready || a.isEmpty())
             return;
         try {
             m_inner->update(reinterpret_cast<const Botan::byte *>(a.constData()), a.size());
@@ -255,28 +268,33 @@ public:
     void final(QCA::MemoryRegion *out) override
     {
         *out = QCA::SecureArray();
-        if (!m_inner || !m_outer)
+        if (!m_ready)
             return;
+        m_ready = false;
         try {
-            QCA::SecureArray digest(m_inner->output_length());
-            m_inner->final(reinterpret_cast<Botan::byte *>(digest.data()));
-            m_outer->update(reinterpret_cast<const Botan::byte *>(digest.constData()), digest.size());
-            QCA::SecureArray result(m_outer->output_length());
-            m_outer->final(reinterpret_cast<Botan::byte *>(result.data()));
+            // The inner and outer digest sizes are identical. The outer
+            // hash consumes the inner digest before overwriting its buffer.
+            QCA::SecureArray result(m_inner->output_length());
+            auto *data = reinterpret_cast<Botan::byte *>(result.data());
+            m_inner->final(data);
+            m_outer->update(data, result.size());
+            m_outer->final(data);
             *out = result;
         } catch (const Botan::Exception &) {
+            reset();
         }
-        reset();
     }
 
 private:
     void reset()
     {
+        m_ready = false;
         m_inner.reset();
         m_outer.reset();
     }
 
     std::unique_ptr<Botan::HashFunction> m_inner, m_outer;
+    bool m_ready = false;
 };
 
 static QString qcaPbkdfToBotanPbkdf(const QString &pbkdf)
