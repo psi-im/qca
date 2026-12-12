@@ -41,13 +41,17 @@ jobs:
           lintian "$out/"*.changes > "$out/lintian.log" 2>&1 || true
           cat "$out/lintian.log"
           triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
-          dpkg-deb -c "$out"/libqca3-qt6-3_*.deb | grep -F "./usr/lib/$triplet/libqca3-qt6.so.3"
-          dpkg-deb -c "$out"/libqca3-qt6-plugins_*.deb | grep -F "./usr/lib/$triplet/qca3-qt6/crypto/"
+          dpkg-deb -c "$out"/libqca3-qt6-3_*.deb > "$out/runtime-files.txt"
+          dpkg-deb -c "$out"/libqca3-qt6-plugins_*.deb > "$out/provider-files.txt"
+          grep -F "./usr/lib/$triplet/libqca3-qt6.so.3" "$out/runtime-files.txt"
+          grep -F "./usr/lib/$triplet/qca3-qt6/crypto/" "$out/provider-files.txt"
           apt-get install -y libqca-qt6-dev libqca-qt6-plugins
           apt-get install -y "$out"/libqca3-qt6-3_*.deb "$out"/libqca3-qt6-dev_*.deb "$out"/libqca3-qt6-plugins_*.deb "$out"/qca3-qt6-utils_*.deb
           pkg-config --exists qca2-qt6
           sh debian/tests/installed-consumer
-          rm -rf "$out/source"
+      - name: Remove extracted source before artifact upload
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/debs/source"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
