@@ -9,7 +9,8 @@ not a claim that either archive has accepted QCA3.
 - Fedora: use the release-tag archive as Source0; validate the SRPM with mock,
   check rpmlint. CI installs the distribution QCA2 development and OpenSSL
   provider packages alongside QCA3; the corresponding Sid job checks the
-  Debian packages. Both check that QCA2 pkg-config metadata remains visible.
+  Debian packages. Fedora checks QCA2 pkg-config metadata; Debian compiles
+  and runs a separate QCA2 consumer using its installed headers and library.
 - Debian: validate a quilt source package with sbuild, lintian and autopkgtest.
   The Sid container builds an extracted non-native release source package;
   this is not yet an sbuild result. The native SDK job remains independent.
