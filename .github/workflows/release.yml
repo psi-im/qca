@@ -17,6 +17,9 @@ permissions:
 
 jobs:
   release:
+    outputs:
+      tag: ${{ steps.release_tag.outputs.tag }}
+      sha: ${{ steps.release_tag.outputs.sha }}
     if: >-
       github.event_name != 'create' ||
       (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/'))
@@ -308,3 +311,28 @@ jobs:
             --verify-tag \
             --notes-file "$notes" \
             --title "QCA ${TAG#v}"
+
+  ppa:
+    needs: release
+    if: github.repository == 'psi-im/qca'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Dispatch source package publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.PPA_DISPATCH_TOKEN }}
+          TARGET: ${{ vars.PPA_DISPATCH_REPOSITORY }}
+          TAG: ${{ needs.release.outputs.tag }}
+          SOURCE_SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          : "${TARGET:?Configure PPA_DISPATCH_REPOSITORY}"
+          : "${GH_TOKEN:?Configure PPA_DISPATCH_TOKEN}"
+          [[ "$TARGET" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "$TAG" =~ ^v3\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          gh workflow run ppa-libs-source.yml --repo "$TARGET" --ref master \
+            -f component=qca -f tag="$TAG" -f commit="$SOURCE_SHA" -f publish=true
+          echo "PPA publication dispatched for $TAG ($SOURCE_SHA); see the target workflow for build status."
