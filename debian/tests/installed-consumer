@@ -17,7 +17,11 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     QCA::Initializer init;
-    return QCA::isSupported("sha256", "qca-ossl") ? 0 : 1;
+    if (!QCA::isSupported("sha256", "qca-ossl"))
+        return 1;
+    if (!QCA::haveSystemStore() || QCA::systemStore("qca-ossl").certificates().isEmpty())
+        return 2;
+    return 0;
 }
 EOF
 unset QCA_PLUGIN_PATH QT_PLUGIN_PATH CMAKE_PREFIX_PATH
