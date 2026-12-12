@@ -74,59 +74,11 @@ test -s "$QC_CERTSTORE_PATH"
 
 %check
 export QCA_PLUGIN_PATH="$PWD/%{_vpath_builddir}/lib/qca3-qt6"
-# Keep the system policy for modern tests. Historical fixtures explicitly
-# exercise SHA-1 signatures and 1024-bit DSA/RSA. Fedora documents the
-# process-local SHA-1 opt-in for package tests; never ship it at runtime.
-%ctest --timeout 120 -E '^(Certificate|DigitalSignatureAlgorithm|PublicKeyInfrastructure|CryptographicMessageSyntax)
-
-%files
-%license COPYING
-%doc README.md CHANGELOG.md
-%{_libdir}/libqca3-qt6.so.3*
-%{_datadir}/qca3-qt6/
-
-%files devel
-%{_includedir}/Qca3-qt6/
-%{_libdir}/libqca3-qt6.so
-%{_libdir}/cmake/Qca3-qt6/
-%{_libdir}/pkgconfig/qca3-qt6.pc
-
-%files plugins
-%license plugins/portable/argon2id/upstream/LICENSE
-%dir %{_libdir}/qca3-qt6
-%dir %{_libdir}/qca3-qt6/crypto
-%{_libdir}/qca3-qt6/crypto/*.so
-
-%files utils
-%{_bindir}/qcatool3-qt6
-%{_bindir}/mozcerts3-qt6
-%{_mandir}/man1/qcatool3-qt6.1*
-
-OPENSSL_ENABLE_SHA1_SIGNATURES=1 %ctest --timeout 120 -R '^(Certificate|DigitalSignatureAlgorithm|PublicKeyInfrastructure|CryptographicMessageSyntax)
-
-%files
-%license COPYING
-%doc README.md CHANGELOG.md
-%{_libdir}/libqca3-qt6.so.3*
-%{_datadir}/qca3-qt6/
-
-%files devel
-%{_includedir}/Qca3-qt6/
-%{_libdir}/libqca3-qt6.so
-%{_libdir}/cmake/Qca3-qt6/
-%{_libdir}/pkgconfig/qca3-qt6.pc
-
-%files plugins
-%license plugins/portable/argon2id/upstream/LICENSE
-%dir %{_libdir}/qca3-qt6
-%dir %{_libdir}/qca3-qt6/crypto
-%{_libdir}/qca3-qt6/crypto/*.so
-
-%files utils
-%{_bindir}/qcatool3-qt6
-%{_bindir}/mozcerts3-qt6
-%{_mandir}/man1/qcatool3-qt6.1*
-
+# Test modern algorithms with the system policy intact. Historical fixtures
+# use SHA-1 signatures; allow them only in the dedicated test process.
+legacy_tests='^(Certificate|DigitalSignatureAlgorithm|PublicKeyInfrastructure|CryptographicMessageSyntax)$'
+ctest --test-dir "%{_vpath_builddir}" --output-on-failure --no-tests=error --timeout 120 %{?_smp_mflags} -E "$legacy_tests"
+OPENSSL_ENABLE_SHA1_SIGNATURES=1 ctest --test-dir "%{_vpath_builddir}" --output-on-failure --no-tests=error --timeout 120 %{?_smp_mflags} -R "$legacy_tests"
 
 %files
 %license COPYING
