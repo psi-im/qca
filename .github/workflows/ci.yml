@@ -584,11 +584,44 @@ jobs:
           cmake --build build-native --target qca_android_native_smoke
           test -n "$(find build-native -name '*qca-android*.a' -print -quit)"
           test -z "$(find build-native -name '*qca-ossl*' -print -quit)"
+      - name: Restore Android Gradle dependencies
+        id: gradle-cache
+        if: matrix.abi == 'x86_64'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          # Qt supplies the Gradle wrapper and AGP templates. Ordinary C++
+          # changes do not invalidate the dependency cache.
+          key: qca-android-gradle-v1-${{ runner.os }}-${{ runner.arch }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-${{ hashFiles('unittest/androidnative/CMakeLists.txt', 'unittest/androidnative/**/build.gradle*', 'unittest/androidnative/**/settings.gradle*', 'unittest/androidnative/**/gradle.properties', 'unittest/androidnative/**/gradle-wrapper.properties') }}
+          restore-keys: |
+            qca-android-gradle-v1-${{ runner.os }}-${{ runner.arch }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-
       - name: Package native-only smoke test
         if: matrix.abi == 'x86_64'
         shell: bash
         run: |
-          cmake --build build-native --target qca_android_native_smoke_make_apk
+          set -euo pipefail
+          log="$RUNNER_TEMP/qca-android-package.log"
+          for attempt in 1 2 3; do
+            if cmake --build build-native --target qca_android_native_smoke_make_apk 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            # Retry only Maven Central rate limiting, not compilation errors
+            # or arbitrary Gradle failures.
+            if [[ "$attempt" == 3 ]] || ! grep -E 'repo\.maven\.apache\.org.*(429|Too Many Requests)' "$log"; then
+              exit 1
+            fi
+            sleep "$((30 * attempt))"
+          done
+      - name: Save Android Gradle dependencies
+        if: matrix.abi == 'x86_64' && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - name: Enable KVM for Android emulator
         if: matrix.abi == 'x86_64'
         shell: bash
