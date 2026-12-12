@@ -47,8 +47,31 @@ jobs:
           grep -F "./usr/lib/$triplet/qca3-qt6/crypto/" "$out/provider-files.txt"
           apt-get install -y libqca-qt6-dev libqca-qt6-plugins
           apt-get install -y "$out"/libqca3-qt6-3_*.deb "$out"/libqca3-qt6-dev_*.deb "$out"/libqca3-qt6-plugins_*.deb "$out"/qca3-qt6-utils_*.deb
-          pkg-config --exists qca2-qt6
-          sh debian/tests/installed-consumer
+          # Debian's QCA2 development package need not ship the Fedora
+          # pkg-config module. Verify the installed QCA2 library and headers.
+          dpkg-query -L libqca-qt6-dev > "$out/qca2-files.txt"
+          qca2_lib=$(grep -E '/libqca-qt6\.so$' "$out/qca2-files.txt")
+          test -f "$qca2_lib"
+          qca2_header=
+          while IFS= read -r file; do
+            case "$file" in
+              */QtCrypto) if test -f "$file"; then qca2_header="$file"; fi ;;
+            esac
+          done < "$out/qca2-files.txt"
+          test -n "$qca2_header"
+          cat > "$out/qca2-smoke.cpp" <<'CPP'
+          #include <QCoreApplication>
+          #include <QtCrypto>
+          int main(int argc, char **argv)
+          {
+              QCoreApplication app(argc, argv);
+              QCA::Initializer init;
+              return QCA::isSupported("sha256", "qca-ossl") ? 0 : 1;
+          }
+          CPP
+          c++ -std=c++17 -fPIC -I"$(dirname "$qca2_header")" $(pkg-config --cflags Qt6Core) "$out/qca2-smoke.cpp" "$qca2_lib" $(pkg-config --libs Qt6Core) -o "$out/qca2-smoke"
+          env -u QCA_PLUGIN_PATH -u QT_PLUGIN_PATH "$out/qca2-smoke"
+          sh -x debian/tests/installed-consumer
       - name: Remove extracted source before artifact upload
         if: always()
         run: rm -rf "$RUNNER_TEMP/debs/source"
