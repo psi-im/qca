@@ -1,0 +1,2 @@
+Test-Command: sh packaging/smoke-test.sh
+Depends: @, build-essential, cmake, pkgconf
