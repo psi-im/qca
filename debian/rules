@@ -4,7 +4,7 @@ include /usr/share/dpkg/architecture.mk
 
 # Keep the existing native release SDK layout. Non-native source packages
 # (Debian and Ubuntu PPA) use the distribution multiarch directory.
-ifeq ($(DEB_VERSION_DEBIAN),)
+ifeq ($(DEB_VERSION),$(DEB_VERSION_EPOCH_UPSTREAM))
 export QCA_DEB_LIBDIR = usr/lib
 else
 export QCA_DEB_LIBDIR = usr/lib/$(DEB_HOST_MULTIARCH)
