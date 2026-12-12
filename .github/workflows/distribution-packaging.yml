@@ -59,6 +59,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rpms/SOURCES"
           git archive --format=tar.gz --prefix="qca-$version/" HEAD > "$RUNNER_TEMP/rpms/SOURCES/qca-$version.tar.gz"
           dnf -y builddep "$spec"
+          # Validate expanded RPM shell sections before the expensive build.
+          rpmspec -P "$spec" > "$RUNNER_TEMP/rpms/expanded.spec"
+          for section in prep build install check; do
+            awk -v section="$section" '
+              $0 == "%" section { active=1; next }
+              active && /^%(prep|build|install|check|files|changelog|package|description|clean)([[:space:]]|$)/ { exit }
+              active { print }
+            ' "$RUNNER_TEMP/rpms/expanded.spec" > "$RUNNER_TEMP/rpms/$section.sh"
+            test -s "$RUNNER_TEMP/rpms/$section.sh"
+            bash -n "$RUNNER_TEMP/rpms/$section.sh"
+          done
+          test "$(grep -cE '^%files([[:space:]]|$)' "$RUNNER_TEMP/rpms/expanded.spec")" -eq 4
           rpmbuild -ba --define "_topdir $RUNNER_TEMP/rpms" "$spec"
           rpmlint "$RUNNER_TEMP/rpms"/RPMS/*/*.rpm "$RUNNER_TEMP/rpms"/SRPMS/*.rpm > "$RUNNER_TEMP/rpms/rpmlint.log" 2>&1 || true
           cat "$RUNNER_TEMP/rpms/rpmlint.log"
