@@ -7,9 +7,12 @@ not a claim that either archive has accepted QCA3.
 - Build against the distribution Qt 6, OpenSSL and Cyrus SASL.
 - Keep QCA2 and QCA3 co-installable; do not replace or obsolete QCA2.
 - Fedora: use the release-tag archive as Source0; validate the SRPM with mock,
-  check rpmlint and test co-installation with Fedora's QCA2.
+  check rpmlint. CI installs the distribution QCA2 development and OpenSSL
+  provider packages alongside QCA3; the corresponding Sid job checks the
+  Debian packages. Both check that QCA2 pkg-config metadata remains visible.
 - Debian: validate a quilt source package with sbuild, lintian and autopkgtest.
-  The initial container job is a binary packaging check, not an sbuild result.
+  The Sid container builds an extracted non-native release source package;
+  this is not yet an sbuild result. The native SDK job remains independent.
 - Review the complete source licensing and copyright inventory before
   submitting. The initial RPM license expression is provisional.
 - The private Botan arithmetic snapshot uses internal interfaces not exposed
@@ -18,6 +21,12 @@ not a claim that either archive has accepted QCA3.
   Argon2 reference code is another vendored component; the OpenSSL provider
   uses native Argon2 on OpenSSL versions with the required API. Verify the
   actual linked sources and declare any applicable bundled components.
+  Fedora's `bundled(botan)` version is tracked from `dependencies.lock.json`.
+- The rpmlint OpenSSL crypto-policy warning needs review: `applyConstraints()`
+  in `plugins/qca-ossl/basetlscontext.cpp` constructs a subset of the cipher
+  list already enabled on the SSL_CTX, rather than installing a hardcoded
+  default. Verify negotiated protocol limits and cipher behavior against
+  Fedora policy before claiming compliance.
 - Non-native Debian and PPA packages install libraries, providers and
   architecture-dependent metadata under the host multiarch directory. Native
   release SDK packages keep the historical `/usr/lib` layout. Do not declare
