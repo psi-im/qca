@@ -24,4 +24,4 @@ not a claim that either archive has accepted QCA3.
 
 For a release source package, use the existing `debian/prepare-source`
 script with an immutable release tag, distribution and Debian revision.
-For an installed-package check, run `sh packaging/smoke-test.sh`.
+For an installed-package check, run `sh debian/tests/installed-consumer`.
