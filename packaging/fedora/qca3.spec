@@ -21,7 +21,7 @@ BuildRequires:  openssl
 
 Requires:       ca-certificates
 # Private Botan arithmetic snapshot, not the public Botan API.
-Provides:       bundled(botan)
+Provides:       bundled(botan) = 3.14.1
 
 %description
 QCA3 provides a provider-based cryptographic API for Qt applications.
