@@ -35,7 +35,7 @@ runs:
       test "$(find debs -name '*.deb' | wc -l)" -eq 4
       test "$(find debug-debs -name '*.deb' | wc -l)" -eq 3
       runtime=$(find debs -name 'libqca3-qt6-3_*.deb')
-      dpkg-deb -I "$runtime" shlibs | grep -Fx 'libqca3-qt6 3 libqca3-qt6-3 (>= 3.0.0)'
+      dpkg-deb -I "$runtime" shlibs | grep -Fx "libqca3-qt6 3 libqca3-qt6-3 (>= $version)"
   - name: Install package smoke test
     run: sudo apt-get install -y ./debs/*.deb
     shell: bash
