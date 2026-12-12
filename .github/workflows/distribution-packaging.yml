@@ -74,13 +74,21 @@ jobs:
           rpmbuild -ba --define "_topdir $RUNNER_TEMP/rpms" "$spec"
           rpmlint "$RUNNER_TEMP/rpms"/RPMS/*/*.rpm "$RUNNER_TEMP/rpms"/SRPMS/*.rpm > "$RUNNER_TEMP/rpms/rpmlint.log" 2>&1 || true
           cat "$RUNNER_TEMP/rpms/rpmlint.log"
-          dnf -y install "$RUNNER_TEMP/rpms"/RPMS/*/qca3-"$version"-*.rpm "$RUNNER_TEMP/rpms"/RPMS/*/qca3-devel-*.rpm "$RUNNER_TEMP/rpms"/RPMS/*/qca3-plugins-*.rpm "$RUNNER_TEMP/rpms"/RPMS/*/qca3-utils-*.rpm
+          mkdir -p "$RUNNER_TEMP/fedora-artifacts"
+          cp -a "$RUNNER_TEMP/rpms/RPMS" "$RUNNER_TEMP/rpms/SRPMS" "$RUNNER_TEMP/rpms/rpmlint.log" "$RUNNER_TEMP/fedora-artifacts/"
+          # Select by RPM metadata, not filename prefixes (which include debuginfo).
+          packages=()
+          for rpm in "$RUNNER_TEMP/rpms"/RPMS/*/*.rpm; do
+            name=$(rpm -qp --qf '%{NAME}' "$rpm")
+            case "$name" in
+              qca3|qca3-devel|qca3-plugins|qca3-utils) packages+=("$rpm") ;;
+            esac
+          done
+          test "${#packages[@]}" -eq 4
+          dnf -y install "${packages[@]}"
           sh debian/tests/installed-consumer
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: fedora-rawhide
-          path: |
-            ${{ runner.temp }}/rpms/RPMS/
-            ${{ runner.temp }}/rpms/SRPMS/
-            ${{ runner.temp }}/rpms/rpmlint.log
+          path: ${{ runner.temp }}/fedora-artifacts/
