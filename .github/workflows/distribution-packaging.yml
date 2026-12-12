@@ -32,11 +32,22 @@ jobs:
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           mk-build-deps --install --remove --tool 'apt-get -y --no-install-recommends' debian/control
-          bash debian/build-deb HEAD "$RUNNER_TEMP/debs"
-          lintian "$RUNNER_TEMP/debs/"*.deb > "$RUNNER_TEMP/debs/lintian.log" 2>&1 || true
-          cat "$RUNNER_TEMP/debs/lintian.log"
-          apt-get install -y "$RUNNER_TEMP/debs/"*.deb
+          # Test the real non-native source package, not the native SDK layout.
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+          out="$RUNNER_TEMP/debs"
+          bash debian/prepare-source "$tag" unstable 1 "$out"
+          dpkg-source -x "$out/"*.dsc "$out/source"
+          (cd "$out/source" && dpkg-buildpackage -b -us -uc)
+          lintian "$out/"*.changes > "$out/lintian.log" 2>&1 || true
+          cat "$out/lintian.log"
+          triplet=$(dpkg-architecture -qDEB_HOST_MULTIARCH)
+          dpkg-deb -c "$out"/libqca3-qt6-3_*.deb | grep -F "./usr/lib/$triplet/libqca3-qt6.so.3"
+          dpkg-deb -c "$out"/libqca3-qt6-plugins_*.deb | grep -F "./usr/lib/$triplet/qca3-qt6/crypto/"
+          apt-get install -y libqca-qt6-dev libqca-qt6-plugins
+          apt-get install -y "$out"/libqca3-qt6-3_*.deb "$out"/libqca3-qt6-dev_*.deb "$out"/libqca3-qt6-plugins_*.deb "$out"/qca3-qt6-utils_*.deb
+          pkg-config --exists qca2-qt6
           sh debian/tests/installed-consumer
+          rm -rf "$out/source"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -85,7 +96,9 @@ jobs:
             esac
           done
           test "${#packages[@]}" -eq 4
+          dnf -y install qca-qt6-devel qca-qt6-ossl
           dnf -y install "${packages[@]}"
+          pkg-config --exists qca2-qt6
           sh debian/tests/installed-consumer
       - uses: actions/upload-artifact@v4
         if: always()
