@@ -36,7 +36,7 @@ jobs:
           lintian "$RUNNER_TEMP/debs/"*.deb > "$RUNNER_TEMP/debs/lintian.log" 2>&1 || true
           cat "$RUNNER_TEMP/debs/lintian.log"
           apt-get install -y "$RUNNER_TEMP/debs/"*.deb
-          sh packaging/smoke-test.sh
+          sh debian/tests/installed-consumer
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -63,7 +63,7 @@ jobs:
           rpmlint "$RUNNER_TEMP/rpms"/RPMS/*/*.rpm "$RUNNER_TEMP/rpms"/SRPMS/*.rpm > "$RUNNER_TEMP/rpms/rpmlint.log" 2>&1 || true
           cat "$RUNNER_TEMP/rpms/rpmlint.log"
           dnf -y install "$RUNNER_TEMP/rpms"/RPMS/*/qca3-"$version"-*.rpm "$RUNNER_TEMP/rpms"/RPMS/*/qca3-devel-*.rpm "$RUNNER_TEMP/rpms"/RPMS/*/qca3-plugins-*.rpm "$RUNNER_TEMP/rpms"/RPMS/*/qca3-utils-*.rpm
-          sh packaging/smoke-test.sh
+          sh debian/tests/installed-consumer
       - uses: actions/upload-artifact@v4
         if: always()
         with:
