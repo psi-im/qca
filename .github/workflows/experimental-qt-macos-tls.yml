@@ -1,0 +1,85 @@
+name: Intel macOS Qt TLS probe
+on:
+  push:
+    branches: [experiment/qt-macos-tls]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/experiment/qt-macos-tls'
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - id: lock
+        uses: ./.github/actions/load-dependency-lock
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ steps.lock.outputs.qt_version }}
+          cache: true
+      - name: Inspect Qt TLS plugins and their link dependencies
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          echo "Qt root: $QT_ROOT_DIR"
+          ls -la "$QT_ROOT_DIR/plugins/tls"
+          for plugin in "$QT_ROOT_DIR"/plugins/tls/*.dylib; do
+            otool -L "$plugin"
+          done
+      - name: Build a minimal QtNetwork probe
+        run: |
+          set -euo pipefail
+          mkdir tls-probe
+          cat > tls-probe/CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.21)
+          project(TlsProbe LANGUAGES CXX)
+          find_package(Qt6 REQUIRED COMPONENTS Core Network)
+          add_executable(TlsProbe MACOSX_BUNDLE main.cpp)
+          target_link_libraries(TlsProbe PRIVATE Qt6::Core Qt6::Network)
+          CMAKE
+          cat > tls-probe/main.cpp <<'CPP'
+          #include <QCoreApplication>
+          #include <QDebug>
+          #include <QSslSocket>
+          #include <QString>
+          #include <mach-o/dyld.h>
+          int main(int argc, char **argv)
+          {
+              QCoreApplication app(argc, argv);
+              qInfo() << "Qt version:" << qVersion();
+              qInfo() << "Available TLS backends:" << QSslSocket::availableBackends();
+              qInfo() << "Active TLS backend:" << QSslSocket::activeBackend();
+              qInfo() << "SSL supported:" << QSslSocket::supportsSsl();
+              qInfo() << "SSL build version:" << QSslSocket::sslLibraryBuildVersionString();
+              qInfo() << "SSL runtime version:" << QSslSocket::sslLibraryVersionString();
+              qInfo() << "TLS 1.3 supported:" << QSslSocket::isProtocolSupported(QSsl::TlsV1_3);
+              for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
+                  const QString path = QString::fromUtf8(_dyld_get_image_name(i));
+                  if (path.contains("libssl") || path.contains("libcrypto") ||
+                      path.contains("backend.dylib") || path.contains("QtNetwork.framework"))
+                      qInfo().noquote() << "Loaded:" << path;
+              }
+              return QSslSocket::supportsSsl() ? 0 : 1;
+          }
+          CPP
+          cmake -S tls-probe -B tls-probe/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4 \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
+          cmake --build tls-probe/build
+      - name: Probe the original Qt installation
+        run: tls-probe/build/TlsProbe.app/Contents/MacOS/TlsProbe
+      - name: Deploy the probe like a macOS application
+        run: |
+          set -euo pipefail
+          macdeployqt tls-probe/build/TlsProbe.app -codesign=- -verbose=2
+          find tls-probe/build/TlsProbe.app -iname '*ssl*' -o -iname '*crypto*' -o -iname '*transport*'
+      - name: Probe the deployed bundle
+        run: |
+          set -euo pipefail
+          app="$PWD/tls-probe/build/TlsProbe.app"
+          env -u QT_PLUGIN_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
+            "$app/Contents/MacOS/TlsProbe"
