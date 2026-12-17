@@ -69,6 +69,27 @@ for plugin in ossl cyrus-sasl; do
 done
 # CMake's install_name_tool edits invalidate linker-generated signatures.
 # Sign the installed files, not symlinks, after all binary modifications.
+verify_signature() {
+    local binary=$1 verification status
+    if verification=$(rcodesign verify "$binary"); then
+        printf '%s\n' "$verification"
+        return 0
+    else
+        status=$?
+    fi
+    printf '%s\n' "$verification"
+    # rcodesign 0.29.0 deliberately creates an empty CMS blob when signing
+    # ad-hoc, but its verifier tries to decode that blob as a CMS signature.
+    # Accept ONLY the standalone known diagnostic; additional digest or
+    # Mach-O errors (including multi-line output) must still fail.
+    if [[ "$status" == 1 && ( "$verification" == "no cryptographic signature present" ||
+          "$verification" == "CMS error: missing further values (at position 0)" ) ]]; then
+        return 0
+    fi
+    echo "Signature verification failed for $binary" >&2
+    return 1
+}
+
 signed=0
 while IFS= read -r -d '' binary; do
     if [[ $(file -b "$binary") != *Mach-O* ]]; then
@@ -76,20 +97,32 @@ while IFS= read -r -d '' binary; do
     fi
     echo "Ad-hoc signing $binary"
     rcodesign sign "$binary"
-    # rcodesign 0.29.0 reports a missing CMS signature as a verification
-    # problem even for an intentional ad-hoc signature. Accept only that
-    # exact diagnostic, never code digest or Mach-O validation failures.
-    if verification=$(rcodesign verify "$binary"); then
-        printf '%s\n' "$verification"
-    else
-        status=$?
-        printf '%s\n' "$verification"
-        if [[ "$status" != 1 || "$verification" != "no cryptographic signature present" ]]; then
-            echo "Signature verification failed for $binary" >&2
+    verify_signature "$binary"
+    echo "Verified ad-hoc signature: $binary"
+    if [[ "$signed" == 0 ]]; then
+        # Regression check: a change to signed bytes must still fail.
+        tampered="$work/tampered-macho"
+        cp "$binary" "$tampered"
+        python3 - "$tampered" <<'PY'
+import struct
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+data = bytearray(p.read_bytes())
+assert data[:4] == b'\xcf\xfa\xed\xfe'  # thin little-endian Mach-O 64
+end_of_commands = 32 + struct.unpack_from('<I', data, 20)[0]
+assert end_of_commands < len(data)
+data[end_of_commands] ^= 1
+p.write_bytes(data)
+PY
+        if verify_signature "$tampered"; then
+            echo "Verification unexpectedly accepted a modified signed binary" >&2
             exit 1
         fi
+        rm -f "$tampered"
+        echo "Tampered signature correctly rejected"
     fi
-    echo "Verified ad-hoc signature: $binary"
     signed=$((signed + 1))
 done < <(find "$sdk" -type f -print0)
 test "$signed" -gt 0
