@@ -584,19 +584,30 @@ jobs:
           cmake --build build-native --target qca_android_native_smoke
           test -n "$(find build-native -name '*qca-android*.a' -print -quit)"
           test -z "$(find build-native -name '*qca-ossl*' -print -quit)"
-      - name: Restore Android Gradle dependencies
+      - name: Identify Java for Gradle cache
+        id: gradle-cache-jdk
+        if: matrix.abi == 'x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          version=$(java -version 2>&1 | sha256sum | cut -c1-16)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Restore portable Gradle dependencies
         id: gradle-cache
         if: matrix.abi == 'x86_64'
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          # Qt supplies the Gradle wrapper and AGP templates. Ordinary C++
-          # changes do not invalidate the dependency cache.
-          key: qca-android-gradle-v1-${{ runner.os }}-${{ runner.arch }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-${{ hashFiles('unittest/androidnative/CMakeLists.txt', 'unittest/androidnative/**/build.gradle*', 'unittest/androidnative/**/settings.gradle*', 'unittest/androidnative/**/gradle.properties', 'unittest/androidnative/**/gradle-wrapper.properties') }}
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/**/*.lock
+            !~/.gradle/caches/modules-2/**/gc.properties
+            !~/.gradle/wrapper/dists/**/*.lck
+            !~/.gradle/wrapper/dists/**/*.part
+          key: gradle-deps-v3-${{ runner.os }}-${{ runner.arch }}-jdk${{ steps.gradle-cache-jdk.outputs.version }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-release-${{ hashFiles('unittest/androidnative/CMakeLists.txt', 'unittest/androidnative/**/build.gradle*', 'unittest/androidnative/**/settings.gradle*', 'unittest/androidnative/**/gradle.properties', 'unittest/androidnative/**/gradle-wrapper.properties', 'unittest/androidnative/**/libs.versions.toml') }}
           restore-keys: |
-            qca-android-gradle-v1-${{ runner.os }}-${{ runner.arch }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-
+            gradle-deps-v3-${{ runner.os }}-${{ runner.arch }}-jdk${{ steps.gradle-cache-jdk.outputs.version }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-release-
       - name: Package native-only smoke test
         if: matrix.abi == 'x86_64'
         shell: bash
@@ -619,8 +630,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/modules-2/**/*.lock
+            !~/.gradle/caches/modules-2/**/gc.properties
+            !~/.gradle/wrapper/dists/**/*.lck
+            !~/.gradle/wrapper/dists/**/*.part
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
       - name: Enable KVM for Android emulator
         if: matrix.abi == 'x86_64'
