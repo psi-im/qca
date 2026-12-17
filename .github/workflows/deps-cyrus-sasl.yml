@@ -45,6 +45,16 @@ env:
 jobs:
   ensure_macos_openssl:
     uses: ./.github/workflows/deps-macos-openssl.yml
+    with:
+      architecture: x86_64
+    permissions:
+      contents: write
+
+  ensure_macos_arm64_openssl:
+    if: inputs.include_macos_arm64
+    uses: ./.github/workflows/deps-macos-openssl.yml
+    with:
+      architecture: arm64
     permissions:
       contents: write
 
@@ -77,8 +87,12 @@ jobs:
           echo "ready=$(jq -r '.missing | length == 0' <<< "$status")" >> "$GITHUB_OUTPUT"
 
   build_missing:
-    needs: [inspect, ensure_macos_openssl]
-    if: needs.inspect.outputs.ready == 'false'
+    needs: [inspect, ensure_macos_openssl, ensure_macos_arm64_openssl]
+    if: >-
+      always() && needs.inspect.result == 'success' &&
+      needs.inspect.outputs.ready == 'false' &&
+      needs.ensure_macos_openssl.result == 'success' &&
+      (needs.ensure_macos_arm64_openssl.result == 'success' || needs.ensure_macos_arm64_openssl.result == 'skipped')
     uses: ./.github/workflows/build-cyrus-sasl-bundles.yml
     with:
       include_android_x86: ${{ inputs.include_android_x86 }}
