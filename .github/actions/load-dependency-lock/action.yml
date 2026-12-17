@@ -13,7 +13,7 @@ outputs:
     description: SHA-256 of the upstream OpenSSL source archive
     value: ${{ steps.lock.outputs.macos_openssl_sha256 }}
   macos_openssl_tag:
-    description: Release tag of the static macOS OpenSSL bundles
+    description: Release tag of the shared macOS OpenSSL bundles
     value: ${{ steps.lock.outputs.macos_openssl_tag }}
   macos_deployment_target:
     description: Minimum supported macOS deployment target

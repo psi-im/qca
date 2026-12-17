@@ -468,7 +468,7 @@ jobs:
             cmake --build build --config Release --target wingssunit wingssproviderunit
           elif [[ "$RUNNER_OS" == macOS ]]; then
             export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib:${DYLD_FRAMEWORK_PATH:-}"
-            export DYLD_LIBRARY_PATH="$PWD/build/lib:${DYLD_LIBRARY_PATH:-}"
+            export DYLD_LIBRARY_PATH="$PWD/build/lib:$OPENSSL_ROOT_DIR/lib:${DYLD_LIBRARY_PATH:-}"
           fi
           export QT_FORCE_STDERR_LOGGING=1
           if ! ctest --test-dir build -C Release -R '^(KeyDerivationFunction|SaslChannelBinding|WinGss\..*)$' -V | tee sasl-tests.log; then
@@ -484,7 +484,7 @@ jobs:
                     cd "$GITHUB_WORKSPACE/build/bin"
                     lldb --batch \
                       -o "settings set target.disable-aslr false" \
-                      -o "settings set target.env-vars QCA_PLUGIN_PATH=$GITHUB_WORKSPACE/build/lib/qca3-qt6 DYLD_FRAMEWORK_PATH=$QT_ROOT_DIR/lib DYLD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/lib QT_FORCE_STDERR_LOGGING=1" \
+                      -o "settings set target.env-vars QCA_PLUGIN_PATH=$GITHUB_WORKSPACE/build/lib/qca3-qt6 DYLD_FRAMEWORK_PATH=$QT_ROOT_DIR/lib DYLD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/lib:$OPENSSL_ROOT_DIR/lib QT_FORCE_STDERR_LOGGING=1" \
                       -o run -k "thread backtrace all" -k "image list" -- "$exe"
                   ) || true
                 fi
@@ -505,7 +505,13 @@ jobs:
         run: |
           cmake --install build --config Release
           if [[ "$RUNNER_OS" == macOS ]]; then
-            python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" sdk
+            bash .github/scripts/stage-macos-openssl-runtime.sh "$OPENSSL_ROOT_DIR" "$PWD/sdk" install_name_tool
+            while IFS= read -r -d '' binary; do
+              if [[ "$(file -b "$binary")" == *Mach-O* ]]; then
+                codesign --force --sign - "$binary"
+              fi
+            done < <(find sdk -type f -print0)
+            python3 .github/scripts/verify-macos-target.py --shared-openssl "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" sdk
           fi
           mv sdk relocated-sdk
       - name: Prepare relocated SDK consumer
@@ -547,6 +553,13 @@ jobs:
             "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
           cmake --build consumer-build
           DYLD_LIBRARY_PATH="$PWD/relocated-sdk/lib:${DYLD_LIBRARY_PATH:-}" ./consumer-build/qca-consumer
+      - name: Verify QCA and QtNetwork share the bundled OpenSSL runtime
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          OPENSSL_VERSION: ${{ steps.dependency_lock.outputs.macos_openssl_version }}
+        run: |
+          bash .github/scripts/test-macos-sdk-tls.sh relocated-sdk "$OPENSSL_VERSION" "$MACOSX_DEPLOYMENT_TARGET"
 
   android:
     if: always() && needs.cyrus_ready.result == 'success'

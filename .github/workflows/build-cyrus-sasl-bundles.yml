@@ -197,8 +197,8 @@ jobs:
         run: |
           export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
           export CFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
-          export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
-          export LIBS="$OPENSSL_ROOT_DIR/lib/libcrypto.a"
+          export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib -Wl,-rpath,$OPENSSL_ROOT_DIR/lib -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
+          export LIBS="$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib"
           .github/scripts/build-cyrus-unix.sh "cyrus-sasl-${CYRUS_VERSION}" "$PWD/bundle"
 
       - name: Set up Android NDK
@@ -228,7 +228,7 @@ jobs:
           # Cyrus is static, but OpenSSL is deliberately a final-link/runtime
           # dependency of qca-cyrus-sasl.  Do not leave static OpenSSL archives
           # in this private sysroot: -lcrypto must resolve to the shared library.
-          rm -f android-openssl/lib/libcrypto.a android-openssl/lib/libssl.a
+          rm -f android-openssl/lib/libcrypto.3.dylib android-openssl/lib/libssl.a
           test -e android-openssl/lib/libcrypto.so
 
       - name: Build Android static Cyrus SASL
@@ -271,7 +271,8 @@ jobs:
         run: |
           python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" bundle/lib/libsasl2.a
           cc "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" .github/scripts/verify-cyrus.c \
-            -Ibundle/include bundle/lib/libsasl2.a "$OPENSSL_ROOT_DIR/lib/libcrypto.a" -o verify-cyrus
+            -Ibundle/include bundle/lib/libsasl2.a "$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib" \
+            "-Wl,-rpath,$OPENSSL_ROOT_DIR/lib" -o verify-cyrus
           ./verify-cyrus
 
       - name: Verify Android static archive links

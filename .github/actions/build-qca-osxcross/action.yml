@@ -28,6 +28,7 @@ runs:
           grep -Fx "arch=$arch" "$work/openssl/openssl-bundle.txt"
           grep -Fx "macos-deployment-target=$MACOS_TARGET" "$work/openssl/openssl-bundle.txt"
           grep -Fx "source-sha256=$OPENSSL_SOURCE_SHA256" "$work/openssl/openssl-bundle.txt"
+          grep -Fx "linkage=shared" "$work/openssl/openssl-bundle.txt"
           asset="${CYRUS_TAG#deps-}-macos-$arch.tar.gz"
           gh release download "$CYRUS_TAG" --repo psi-im/qca -p "$asset" -D "$work/downloads"
           tar -xzf "$work/downloads/$asset" -C "$work/cyrus"

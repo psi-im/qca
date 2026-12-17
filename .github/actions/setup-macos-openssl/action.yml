@@ -1,4 +1,4 @@
-name: Install pinned static macOS OpenSSL
+name: Install pinned shared macOS OpenSSL
 description: Download and verify the QCA project macOS dependency bundle
 runs:
   using: composite
@@ -28,9 +28,10 @@ runs:
         grep -Fx "arch=$arch" "$root/openssl-bundle.txt"
         grep -Fx "macos-deployment-target=$TARGET" "$root/openssl-bundle.txt"
         grep -Fx "source-sha256=$SOURCE_SHA256" "$root/openssl-bundle.txt"
+        grep -Fx "linkage=shared" "$root/openssl-bundle.txt"
         test -s "$root/licenses/OpenSSL-LICENSE.txt"
         python3 .github/scripts/verify-macos-target.py "$arch" "$TARGET" \
-          "$root/lib/libcrypto.a" "$root/lib/libssl.a" "$root/bin/openssl"
+          "$root/lib/libcrypto.3.dylib" "$root/lib/libssl.3.dylib" "$root/bin/openssl"
         "$root/bin/openssl" version | grep -F "OpenSSL $VERSION "
         "$root/bin/openssl" list -providers -provider default -provider legacy
         {

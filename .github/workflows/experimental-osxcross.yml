@@ -1,7 +1,17 @@
-name: Experimental macOS cross-build
+name: macOS cross-build validation
 on:
   push:
     branches: [experiment/osxcross-macos]
+  pull_request:
+    paths:
+      - '.github/osxcross/**'
+      - '.github/actions/build-qca-osxcross/**'
+      - '.github/scripts/build-macos-openssl.sh'
+      - '.github/scripts/stage-macos-openssl-runtime.sh'
+      - '.github/scripts/verify-macos-target.py'
+      - '.github/workflows/deps-macos-openssl.yml'
+      - '.github/workflows/experimental-osxcross.yml'
+      - 'dependencies.lock.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,12 +19,20 @@ concurrency:
   group: qca-osxcross-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  dependencies:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/deps-cyrus-sasl.yml
+    with:
+      include_android_x86: false
+    permissions:
+      contents: write
   cross-build:
-    if: github.ref == 'refs/heads/experiment/osxcross-macos'
+    if: always() && (needs.dependencies.result == 'success' || needs.dependencies.result == 'skipped')
+    needs: dependencies
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Check reachable QCA version tag
