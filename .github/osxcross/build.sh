@@ -67,6 +67,29 @@ for plugin in ossl cyrus-sasl; do
         exit 1
     fi
 done
+# Produce the same separate dSYM tree as the native macOS release SDK.
+# Strip before signing because strip also changes Mach-O contents.
+symbols="$work/symbols"
+rm -rf "$symbols"
+mkdir -p "$symbols"
+test -x "$tool_prefix-strip"
+command -v dsymutil
+command -v llvm-dwarfdump
+while IFS= read -r -d '' binary; do
+    [[ $(file -b "$binary") == *Mach-O* ]] || continue
+    rel=${binary#"$sdk/"}
+    dsym="$symbols/$rel.dSYM"
+    mkdir -p "$(dirname "$dsym")"
+    dsymutil "$binary" -o "$dsym"
+    test -s "$dsym/Contents/Resources/DWARF/$(basename "$binary")"
+    "$tool_prefix-strip" -S "$binary"
+    # UUID must continue to match the separately packaged debug information.
+    binary_uuid=$(llvm-dwarfdump --uuid "$binary" | awk '{print $2}')
+    dsym_uuid=$(llvm-dwarfdump --uuid "$dsym/Contents/Resources/DWARF/$(basename "$binary")" | awk '{print $2}')
+    test -n "$binary_uuid"
+    test "$binary_uuid" = "$dsym_uuid"
+done < <(find "$sdk" -type f -print0)
+test -n "$(find "$symbols" -type d -name '*.dSYM' -print -quit)"
 # CMake's install_name_tool edits invalidate linker-generated signatures.
 # Sign the installed files, not symlinks, after all binary modifications.
 verify_signature() {
@@ -147,4 +170,3 @@ cmake -S "$work/consumer" -B "$work/consumer-build" "${common[@]}" \
 cmake --build "$work/consumer-build" --parallel "$(nproc)"
 python3 .github/scripts/verify-macos-target.py "$arch" "$target" "$work/consumer-build/qca-consumer"
 mv "$work/relocated-sdk" "$sdk"
-tar -czf "$work/qca3-macos-$arch-experimental.tar.gz" -C "$sdk" .

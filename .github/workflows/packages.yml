@@ -188,10 +188,6 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x64
-          - os: macos-15
-            platform: macos-arm64
-          - os: macos-15-intel
-            platform: macos-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -205,16 +201,12 @@ jobs:
         with:
           qt-version: ${{ steps.dependency_lock.outputs.qt_version }}
           platform: ${{ matrix.platform }}
-          cyrus-version: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_version || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_version || env.CYRUS_VERSION }}
-          cyrus-revision: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_revision || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_revision || env.CYRUS_REVISION }}
-          cyrus-tag: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_tag || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_tag || env.CYRUS_TAG }}
+          cyrus-version: ${{ needs.ensure_cyrus_bundles.outputs.windows_version }}
+          cyrus-revision: ${{ needs.ensure_cyrus_bundles.outputs.windows_revision }}
+          cyrus-tag: ${{ needs.ensure_cyrus_bundles.outputs.windows_tag }}
           install-prefix: ${{ github.workspace }}/sdk
           build-type: RelWithDebInfo
       - run: cmake --install build --config RelWithDebInfo
-      - name: Verify macOS SDK deployment targets and static OpenSSL
-        if: runner.os == 'macOS' && steps.dependency_lock.outputs.macos_deployment_target != ''
-        shell: bash
-        run: python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" sdk
       - name: Install bundled Cyrus SASL license
         shell: bash
         run: |
@@ -227,16 +219,6 @@ jobs:
           test -n "$(find sdk -type f \( -name '*qca-cyrus-sasl*' -o -name '*qca-cyrus-sasl*.dylib' \) -print -quit)"
           if [ "$RUNNER_OS" = Windows ]; then
             test -n "$(find sdk -type f -iname '*qca-wingss*.dll' -print -quit)"
-          fi
-      - name: Verify Cyrus SASL is not a desktop runtime dependency
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          plugin=$(find sdk -type f -name '*qca-cyrus-sasl*.dylib' -print -quit)
-          test -n "$plugin"
-          if otool -L "$plugin" | grep -Ei 'libsasl|sasl2'; then
-            echo 'qca-cyrus-sasl unexpectedly depends on shared Cyrus SASL' >&2
-            exit 1
           fi
       - name: Verify Cyrus SASL is not a Windows runtime dependency
         if: runner.os == 'Windows'
@@ -279,17 +261,6 @@ jobs:
             done < <(find sdk -type f -iname '*.pdb' -print0)
             find sdk -type f -iname '*.pdb' -delete
             test -n "$(find symbols -type f -iname '*.pdb' -print -quit)"
-          elif [ "$RUNNER_OS" = "macOS" ]; then
-            while IFS= read -r -d '' binary; do
-              if file "$binary" | grep -q 'Mach-O'; then
-                rel=${binary#sdk/}
-                dsym="symbols/${rel}.dSYM"
-                mkdir -p "$(dirname "$dsym")"
-                dsymutil "$binary" -o "$dsym"
-                strip -S "$binary"
-              fi
-            done < <(find sdk -type f -print0)
-            test -n "$(find symbols -type d -name '*.dSYM' -print -quit)"
           else
             echo "Unsupported desktop runner: $RUNNER_OS" >&2
             exit 1
@@ -325,16 +296,6 @@ jobs:
           $env:PATH = "$pwd\relocated-sdk\bin;$env:QT_ROOT_DIR\bin;$env:PATH"
           & "$pwd\consumer-build\Release\qca-consumer.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compile and run relocated consumer on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          cmake -S consumer -B consumer-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DQca3-qt6_DIR=$PWD/relocated-sdk/lib/cmake/Qca3-qt6" \
-            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
-          cmake --build consumer-build
-          DYLD_LIBRARY_PATH="$PWD/relocated-sdk/lib:${DYLD_LIBRARY_PATH:-}" ./consumer-build/qca-consumer
       - name: Restore SDK artifact path
         shell: bash
         run: mv relocated-sdk sdk
@@ -350,6 +311,18 @@ jobs:
           name: qca3-qt6-${{ matrix.platform }}-symbols
           path: symbols/
           if-no-files-found: error
+
+  macos-sdk:
+    if: ${{ !inputs.debian_only }}
+    needs: ensure_cyrus_bundles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/build-qca-osxcross
 
   android-sdk:
     if: ${{ !inputs.debian_only }}

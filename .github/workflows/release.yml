@@ -22,7 +22,7 @@ jobs:
       sha: ${{ steps.release_tag.outputs.sha }}
     if: >-
       github.event_name != 'create' ||
-      (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/'))
+      (github.event.ref_type == 'branch' && (startsWith(github.event.ref, 'release/') || startsWith(github.event.ref, 'release-retry/')))
     concurrency:
       group: qca3-release
       cancel-in-progress: false
@@ -38,12 +38,40 @@ jobs:
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git fetch --force origin master:refs/remotes/origin/master
           git fetch --force --tags
 
-          if [[ "$GITHUB_EVENT_NAME" == create ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == create && "$GITHUB_REF_NAME" == release-retry/* ]]; then
+            # Explicit retry of an unpublished release. The branch encodes the
+            # expected previous tag commit, to prevent moving any other tag.
+            retry="${GITHUB_REF_NAME#release-retry/}"
+            tag="${retry%%/*}"
+            expected="${retry#*/}"
+            [[ "$tag" =~ ^v3\.[0-9]+\.[0-9]+$ ]]
+            [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            test "$(git rev-parse refs/remotes/origin/master)" = "$GITHUB_SHA"
+            test "$(git ls-remote origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+            old_sha=$(git rev-list -n1 "refs/tags/$tag")
+            if [[ "$old_sha" != "$GITHUB_SHA" ]]; then
+              test "$old_sha" = "$expected"
+              # Check all releases, including drafts; never move a published
+              # or prepared release tag. An API error is fatal.
+              gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags.txt"
+              if grep -Fxq "$tag" "$RUNNER_TEMP/release-tags.txt"; then
+                echo "::error::A release already exists for $tag"
+                exit 1
+              fi
+              old_ref=$(git rev-parse "refs/tags/$tag")
+              git tag -f "$tag" "$GITHUB_SHA"
+              git push --force-with-lease="refs/tags/$tag:$old_ref" origin "refs/tags/$tag"
+              echo "Moved unpublished $tag from $old_sha to $GITHUB_SHA"
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == create ]]; then
             tag="${GITHUB_REF_NAME#release/}"
             [[ "$tag" =~ ^v3\.[0-9]+\.[0-9]+$ ]]
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
