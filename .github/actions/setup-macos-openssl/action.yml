@@ -1,0 +1,39 @@
+name: Install pinned static macOS OpenSSL
+description: Download and verify the QCA project macOS dependency bundle
+runs:
+  using: composite
+  steps:
+    - id: lock
+      uses: ./.github/actions/load-dependency-lock
+    - name: Download and validate OpenSSL
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ steps.lock.outputs.macos_openssl_tag }}
+        VERSION: ${{ steps.lock.outputs.macos_openssl_version }}
+        TARGET: ${{ steps.lock.outputs.macos_deployment_target }}
+        SOURCE_SHA256: ${{ steps.lock.outputs.macos_openssl_sha256 }}
+      run: |
+        set -euo pipefail
+        arch=$(uname -m)
+        asset="${TAG#deps-}-macos-$arch.tar.gz"
+        root="$RUNNER_TEMP/qca-openssl"
+        work=$(mktemp -d)
+        trap 'rm -rf "$work"' EXIT
+        gh release download "$TAG" --repo psi-im/qca -p "$asset" -p "$asset.sha256" -D "$work"
+        (cd "$work"; shasum -a 256 -c "$asset.sha256")
+        mkdir -p "$root"
+        tar -xzf "$work/$asset" -C "$root"
+        grep -Fx "openssl=$VERSION" "$root/openssl-bundle.txt"
+        grep -Fx "arch=$arch" "$root/openssl-bundle.txt"
+        grep -Fx "macos-deployment-target=$TARGET" "$root/openssl-bundle.txt"
+        grep -Fx "source-sha256=$SOURCE_SHA256" "$root/openssl-bundle.txt"
+        test -s "$root/licenses/OpenSSL-LICENSE.txt"
+        python3 .github/scripts/verify-macos-target.py "$arch" "$TARGET" \
+          "$root/lib/libcrypto.a" "$root/lib/libssl.a" "$root/bin/openssl"
+        "$root/bin/openssl" version | grep -F "OpenSSL $VERSION "
+        "$root/bin/openssl" list -providers -provider default -provider legacy
+        {
+          echo "OPENSSL_ROOT_DIR=$root"
+          echo "MACOSX_DEPLOYMENT_TARGET=$TARGET"
+        } >> "$GITHUB_ENV"

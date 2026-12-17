@@ -49,6 +49,16 @@ jobs:
     permissions:
       contents: write
 
+  # Publish ARM64 OpenSSL independently. Routine QCA tests require only the
+  # Intel dependency; a separate architecture must not block Android/desktop.
+  ensure_macos_arm64_openssl:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/deps-macos-openssl.yml
+    with:
+      architecture: arm64
+    permissions:
+      contents: write
+
   check_cyrus_bundles_pr:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
@@ -63,9 +73,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WINDOWS_TAG: ${{ steps.dependency_lock.outputs.cyrus_windows_tag }}
+          MACOS_TAG: ${{ steps.dependency_lock.outputs.cyrus_macos_tag }}
         run: |
           set -euo pipefail
-          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" false false "$WINDOWS_TAG")
+          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" false false "$WINDOWS_TAG" "$MACOS_TAG")
           echo "$status"
           if ! jq -e '.release_exists and (.missing | length == 0)' <<< "$status" >/dev/null; then
             echo "::error::Required Cyrus SASL dependency bundles are missing. Run CI on a trusted branch to bootstrap them."
@@ -430,9 +441,9 @@ jobs:
         with:
           qt-version: ${{ steps.dependency_lock.outputs.qt_version }}
           platform: ${{ matrix.platform }}
-          cyrus-version: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_version || env.CYRUS_VERSION }}
-          cyrus-revision: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_revision || env.CYRUS_REVISION }}
-          cyrus-tag: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_tag || env.CYRUS_TAG }}
+          cyrus-version: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_version || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_version || env.CYRUS_VERSION }}
+          cyrus-revision: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_revision || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_revision || env.CYRUS_REVISION }}
+          cyrus-tag: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_tag || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_tag || env.CYRUS_TAG }}
           install-prefix: ${{ github.workspace }}/sdk
       - name: Verify required plugins were built
         shell: bash
@@ -493,6 +504,9 @@ jobs:
         shell: bash
         run: |
           cmake --install build --config Release
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" sdk
+          fi
           mv sdk relocated-sdk
       - name: Prepare relocated SDK consumer
         shell: bash

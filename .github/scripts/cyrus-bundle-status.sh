@@ -7,6 +7,7 @@ tag=${1:?dependency release tag required}
 include_x86=${2:?include Android x86 (true or false)}
 include_macos_arm64=${3:-true}
 windows_tag=${4:-$tag}
+macos_tag=${5:-$tag}
 repo=${GITHUB_REPOSITORY:?repository required}
 case "$include_x86" in
     true|false) ;;
@@ -46,18 +47,26 @@ if [[ "$windows_tag" != "$tag" ]]; then
     windows_release=$(read_release "$windows_tag")
 fi
 
-jq -cn --arg tag "$tag" --arg windows_tag "$windows_tag" --argjson platforms "$platforms" \
-    --argjson release "$release" --argjson windows_release "$windows_release" '
+macos_release=$release
+if [[ "$macos_tag" != "$tag" ]]; then
+    macos_release=$(read_release "$macos_tag")
+fi
+
+jq -cn --arg tag "$tag" --arg windows_tag "$windows_tag" --arg macos_tag "$macos_tag" --argjson platforms "$platforms" \
+    --argjson release "$release" --argjson windows_release "$windows_release" --argjson macos_release "$macos_release" '
     def missing_bundle($release; $tag; $platform):
         [($release.assets // [])[] | select(.state == "uploaded" and .size > 0) | .name]
         | index(($tag | ltrimstr("deps-")) + "-" + $platform + ".tar.gz") == null;
 
-    {release_exists: (($release != null) and ($windows_release != null)),
+    {release_exists: (($release != null) and ($windows_release != null) and ($macos_release != null)),
      missing_releases: ([($tag | select($release == null)),
-                         ($windows_tag | select($windows_release == null))] | unique),
+                         ($windows_tag | select($windows_release == null)),
+                         ($macos_tag | select($macos_release == null))] | unique),
      missing: [$platforms[] as $platform
                | select(if $platform == "windows-x64"
                         then missing_bundle($windows_release; $windows_tag; $platform)
+                        elif ($platform | startswith("macos-"))
+                        then missing_bundle($macos_release; $macos_tag; $platform)
                         else missing_bundle($release; $tag; $platform) end)
                | $platform]}
 '

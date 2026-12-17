@@ -43,6 +43,21 @@ env:
   CYRUS_TAG: deps-cyrus-sasl-2.1.28-r8
 
 jobs:
+  ensure_macos_openssl:
+    uses: ./.github/workflows/deps-macos-openssl.yml
+    with:
+      architecture: x86_64
+    permissions:
+      contents: write
+
+  ensure_macos_arm64_openssl:
+    if: inputs.include_macos_arm64
+    uses: ./.github/workflows/deps-macos-openssl.yml
+    with:
+      architecture: arm64
+    permissions:
+      contents: write
+
   inspect:
     runs-on: ubuntu-latest
     permissions:
@@ -62,17 +77,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WINDOWS_TAG: ${{ steps.dependency_lock.outputs.cyrus_windows_tag }}
+          MACOS_TAG: ${{ steps.dependency_lock.outputs.cyrus_macos_tag }}
           INCLUDE_ANDROID_X86: ${{ inputs.include_android_x86 }}
           INCLUDE_MACOS_ARM64: ${{ inputs.include_macos_arm64 }}
         run: |
           set -euo pipefail
-          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" "$INCLUDE_ANDROID_X86" "$INCLUDE_MACOS_ARM64" "$WINDOWS_TAG")
+          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" "$INCLUDE_ANDROID_X86" "$INCLUDE_MACOS_ARM64" "$WINDOWS_TAG" "$MACOS_TAG")
           echo "$status"
           echo "ready=$(jq -r '.missing | length == 0' <<< "$status")" >> "$GITHUB_OUTPUT"
 
   build_missing:
-    needs: inspect
-    if: needs.inspect.outputs.ready == 'false'
+    needs: [inspect, ensure_macos_openssl, ensure_macos_arm64_openssl]
+    if: >-
+      always() && needs.inspect.result == 'success' &&
+      needs.inspect.outputs.ready == 'false' &&
+      needs.ensure_macos_openssl.result == 'success' &&
+      (needs.ensure_macos_arm64_openssl.result == 'success' || needs.ensure_macos_arm64_openssl.result == 'skipped')
     uses: ./.github/workflows/build-cyrus-sasl-bundles.yml
     with:
       include_android_x86: ${{ inputs.include_android_x86 }}
@@ -95,10 +115,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WINDOWS_TAG: ${{ steps.dependency_lock.outputs.cyrus_windows_tag }}
+          MACOS_TAG: ${{ steps.dependency_lock.outputs.cyrus_macos_tag }}
           INCLUDE_ANDROID_X86: ${{ inputs.include_android_x86 }}
           INCLUDE_MACOS_ARM64: ${{ inputs.include_macos_arm64 }}
         run: |
           set -euo pipefail
-          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" "$INCLUDE_ANDROID_X86" "$INCLUDE_MACOS_ARM64" "$WINDOWS_TAG")
+          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" "$INCLUDE_ANDROID_X86" "$INCLUDE_MACOS_ARM64" "$WINDOWS_TAG" "$MACOS_TAG")
           echo "$status"
           jq -e '.release_exists and (.missing | length == 0)' <<< "$status"
