@@ -138,10 +138,11 @@ runs:
           -DCMAKE_BUILD_TYPE="${{ inputs.build-type }}" \
           -DCMAKE_INSTALL_PREFIX="${{ inputs.install-prefix }}" \
           -DCMAKE_INSTALL_NAME_DIR='@rpath' \
+          -DCMAKE_MODULE_LINKER_FLAGS=-Wl,-headerpad_max_install_names \
           -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
-          -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" -DOPENSSL_USE_STATIC_LIBS=TRUE \
-          -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_ROOT_DIR/lib/libcrypto.a" \
-          -DOPENSSL_SSL_LIBRARY="$OPENSSL_ROOT_DIR/lib/libssl.a" \
+          -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" -DOPENSSL_USE_STATIC_LIBS=FALSE \
+          -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib" \
+          -DOPENSSL_SSL_LIBRARY="$OPENSSL_ROOT_DIR/lib/libssl.3.dylib" \
           -DOPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include" \
           -DOSX_FRAMEWORK=OFF \
           -DUSE_RELATIVE_PATHS=ON \

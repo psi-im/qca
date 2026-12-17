@@ -24,7 +24,7 @@ echo "Target $arch, minimum macOS $target; sysroot $sysroot; compiler $compiler"
 "$compiler" --version
 file /opt/qt-host/current/libexec/moc
 python3 .github/scripts/verify-macos-target.py "$arch" "$target" \
-    "$openssl/lib/libcrypto.a" "$openssl/lib/libssl.a" "$openssl/bin/openssl" "$cyrus/lib/libsasl2.a"
+    "$openssl/lib/libcrypto.3.dylib" "$openssl/lib/libssl.3.dylib" "$openssl/bin/openssl" "$cyrus/lib/libsasl2.a"
 rm -rf "$work/build" "$sdk" "$work/relocated-sdk" "$work/consumer" "$work/consumer-build"
 common=(
   -G Ninja
@@ -43,9 +43,10 @@ common=(
 cmake -S . -B "$work/build" "${common[@]}" \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   "-DCMAKE_INSTALL_PREFIX=$sdk" -DCMAKE_INSTALL_NAME_DIR='@rpath' \
-  -DOPENSSL_USE_STATIC_LIBS=TRUE \
-  "-DOPENSSL_CRYPTO_LIBRARY=$openssl/lib/libcrypto.a" \
-  "-DOPENSSL_SSL_LIBRARY=$openssl/lib/libssl.a" \
+  -DCMAKE_MODULE_LINKER_FLAGS=-Wl,-headerpad_max_install_names \
+  -DOPENSSL_USE_STATIC_LIBS=FALSE \
+  "-DOPENSSL_CRYPTO_LIBRARY=$openssl/lib/libcrypto.3.dylib" \
+  "-DOPENSSL_SSL_LIBRARY=$openssl/lib/libssl.3.dylib" \
   "-DOPENSSL_INCLUDE_DIR=$openssl/include" \
   -DSASL2_USE_STATIC_LIBS=ON \
   -DOSX_FRAMEWORK=OFF -DUSE_RELATIVE_PATHS=ON \
@@ -57,16 +58,6 @@ mkdir -p "$sdk/share/licenses/qca3/"{openssl,cyrus-sasl}
 cp "$openssl/licenses/OpenSSL-LICENSE.txt" "$sdk/share/licenses/qca3/openssl/"
 cp "$cyrus/licenses/COPYING" "$sdk/share/licenses/qca3/cyrus-sasl/"
 printf '%s\n' "$qt" > "$sdk/QT-SDK-VERSION.txt"
-for plugin in ossl cyrus-sasl; do
-    path=$(find "$sdk" -type f -name "*qca-$plugin*.dylib" -print -quit)
-    test -n "$path"
-    deps=$(otool -L "$path")
-    printf '%s\n' "$deps"
-    if grep -Ei '[/ ]lib(crypto|ssl|sasl2)[^ ]*\.dylib' <<< "$deps"; then
-        echo "Unexpected shared dependency in $path" >&2
-        exit 1
-    fi
-done
 # Produce the same separate dSYM tree as the native macOS release SDK.
 # Strip before signing because strip also changes Mach-O contents.
 symbols="$work/symbols"
@@ -90,6 +81,8 @@ while IFS= read -r -d '' binary; do
     test "$binary_uuid" = "$dsym_uuid"
 done < <(find "$sdk" -type f -print0)
 test -n "$(find "$symbols" -type d -name '*.dSYM' -print -quit)"
+# The OpenSSL runtime is built separately, without QCA debug symbols.
+bash .github/scripts/stage-macos-openssl-runtime.sh "$openssl" "$sdk" "$tool_prefix-install_name_tool"
 # CMake's install_name_tool edits invalidate linker-generated signatures.
 # Sign the installed files, not symlinks, after all binary modifications.
 verify_signature() {
@@ -149,7 +142,7 @@ PY
     signed=$((signed + 1))
 done < <(find "$sdk" -type f -print0)
 test "$signed" -gt 0
-python3 .github/scripts/verify-macos-target.py "$arch" "$target" "$sdk"
+python3 .github/scripts/verify-macos-target.py --shared-openssl "$arch" "$target" "$sdk"
 # Cross-link a real consumer after relocation, but never attempt to execute it on Linux.
 mv "$sdk" "$work/relocated-sdk"
 mkdir "$work/consumer"

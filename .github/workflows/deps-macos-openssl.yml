@@ -74,7 +74,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
-      - name: Compile and verify static OpenSSL
+      - name: Compile and verify shared OpenSSL
         shell: bash
         env:
           ARCH: ${{ inputs.architecture }}
@@ -125,7 +125,7 @@ jobs:
             echo "Completing existing dependency release $TAG"
           elif grep -q '(HTTP 404)' error.log; then
             if ! gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" \
-              --title "$TAG" --notes "Static OpenSSL for macOS $TARGET and newer (ARM64 and x86-64)." --prerelease; then
+              --title "$TAG" --notes "Shared OpenSSL for macOS $TARGET and newer (ARM64 and x86-64), with built-in legacy provider." --prerelease; then
               echo "Release creation raced; checking existing release."
             fi
             release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")

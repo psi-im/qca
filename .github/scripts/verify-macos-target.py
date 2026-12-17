@@ -45,6 +45,8 @@ def verify(path, arch, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shared-openssl", action="store_true",
+                        help="require and allow the relocatable shared OpenSSL runtime in an SDK")
     parser.add_argument("arch", choices=["arm64", "x86_64"])
     parser.add_argument("target")
     parser.add_argument("paths", type=Path, nargs="+")
@@ -55,11 +57,22 @@ def main():
                         and "Mach-O" in output("file", "-b", str(p))]
             if not binaries:
                 raise RuntimeError(f"{path}: no Mach-O binaries found")
+            if args.shared_openssl:
+                for name in ("libssl.3.dylib", "libcrypto.3.dylib"):
+                    if not (path / "lib" / name).is_file():
+                        raise RuntimeError(f"{path}: missing {name}")
             for binary in binaries:
                 verify(binary, args.arch, args.target)
                 deps = output("otool", "-arch", args.arch, "-L", str(binary))
-                if re.search(r"[/ ]lib(?:crypto|ssl)\S*\.dylib", deps):
-                    raise RuntimeError(f"{binary}: unexpected dynamic OpenSSL dependency")
+                for line in deps.splitlines()[1:]:
+                    dependency = line.strip().split(" (compatibility version", 1)[0]
+                    if re.search(r"(?:^|/)lib(?:crypto|ssl)\S*\.dylib$", dependency):
+                        if not args.shared_openssl or dependency not in {
+                            "@rpath/libcrypto.3.dylib",
+                            "@rpath/libssl.3.dylib",
+                            "@loader_path/libcrypto.3.dylib",
+                        }:
+                            raise RuntimeError(f"{binary}: unexpected OpenSSL dependency {dependency}")
         else:
             verify(path, args.arch, args.target)
 
