@@ -9,9 +9,12 @@ export MOCK_RELEASE="$dir/release.json"
 export MOCK_STATUS=ok
 export MOCK_WINDOWS_RELEASE="$dir/windows.json"
 export MOCK_WINDOWS_STATUS=ok
+export MOCK_MACOS_RELEASE="$dir/macos.json"
+export MOCK_MACOS_STATUS=ok
 export PATH="$dir:$PATH"
 tag=deps-cyrus-sasl-1.2.3-r4
 windows_tag=deps-cyrus-sasl-1.2.3-r5
+macos_tag=deps-cyrus-sasl-1.2.3-r6
 script="$(dirname "$0")/cyrus-bundle-status.sh"
 
 cat > "$dir/gh" <<'MOCK'
@@ -22,6 +25,8 @@ case "$*" in
         status=$MOCK_STATUS release=$MOCK_RELEASE ;;
     'api repos/example/qca/releases/tags/deps-cyrus-sasl-1.2.3-r5')
         status=$MOCK_WINDOWS_STATUS release=$MOCK_WINDOWS_RELEASE ;;
+    'api repos/example/qca/releases/tags/deps-cyrus-sasl-1.2.3-r6')
+        status=$MOCK_MACOS_STATUS release=$MOCK_MACOS_RELEASE ;;
     *) exit 1 ;;
 esac
 case "$status" in
@@ -50,6 +55,19 @@ MOCK_WINDOWS_STATUS=missing bash "$script" "$tag" false true "$windows_tag" |
     jq -e --arg tag "$windows_tag" '(.release_exists | not) and .missing == ["windows-x64"] and .missing_releases == [$tag]'
 if MOCK_WINDOWS_STATUS=forbidden bash "$script" "$tag" false true "$windows_tag"; then
     echo "A Windows release API error must not be treated as a cache miss" >&2
+    exit 1
+fi
+
+jq -n --arg tag "$macos_tag" '{
+    tag_name: $tag,
+    assets: ["macos-arm64","macos-x86_64"]
+        | map({name: ("cyrus-sasl-1.2.3-r6-" + . + ".tar.gz"), state: "uploaded", size: 1})
+}' > "$MOCK_MACOS_RELEASE"
+bash "$script" "$tag" false true "$windows_tag" "$macos_tag" | jq -e '.release_exists and .missing == []'
+MOCK_MACOS_STATUS=missing bash "$script" "$tag" false true "$windows_tag" "$macos_tag" |
+    jq -e --arg tag "$macos_tag" '(.release_exists | not) and .missing == ["macos-arm64","macos-x86_64"] and .missing_releases == [$tag]'
+if MOCK_MACOS_STATUS=forbidden bash "$script" "$tag" false true "$windows_tag" "$macos_tag"; then
+    echo "A macOS release API error must not be treated as a cache miss" >&2
     exit 1
 fi
 

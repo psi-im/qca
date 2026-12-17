@@ -6,6 +6,27 @@ outputs:
     description: Exact Qt6 SDK version selected by dependencies.lock.json
     value: ${{ steps.lock.outputs.qt_version }}
 
+  macos_openssl_version:
+    description: Pinned macOS OpenSSL release
+    value: ${{ steps.lock.outputs.macos_openssl_version }}
+  macos_openssl_sha256:
+    description: SHA-256 of the upstream OpenSSL source archive
+    value: ${{ steps.lock.outputs.macos_openssl_sha256 }}
+  macos_openssl_tag:
+    description: Release tag of the static macOS OpenSSL bundles
+    value: ${{ steps.lock.outputs.macos_openssl_tag }}
+  macos_deployment_target:
+    description: Minimum supported macOS deployment target
+    value: ${{ steps.lock.outputs.macos_deployment_target }}
+  cyrus_macos_version:
+    description: Cyrus SASL version for macOS
+    value: ${{ steps.lock.outputs.cyrus_macos_version }}
+  cyrus_macos_revision:
+    description: Cyrus SASL macOS bundle revision
+    value: ${{ steps.lock.outputs.cyrus_macos_revision }}
+  cyrus_macos_tag:
+    description: Release tag of the macOS Cyrus SASL bundles
+    value: ${{ steps.lock.outputs.cyrus_macos_tag }}
   android_openssl_commit:
     description: Exact KDAB android_openssl Git commit selected by dependencies.lock.json
     value: ${{ steps.lock.outputs.android_openssl_commit }}
@@ -35,6 +56,12 @@ runs:
         set -euo pipefail
         qt_version="$(python cmake/modules/json_get.py dependencies.lock.json qt version)"
         openssl_commit="$(python cmake/modules/json_get.py dependencies.lock.json android_openssl commit)"
+        macos_openssl_version="$(python cmake/modules/json_get.py dependencies.lock.json macos_openssl version)"
+        macos_openssl_revision="$(python cmake/modules/json_get.py dependencies.lock.json macos_openssl revision)"
+        macos_openssl_sha256="$(python cmake/modules/json_get.py dependencies.lock.json macos_openssl sha256)"
+        macos_target="$(python cmake/modules/json_get.py dependencies.lock.json macos_openssl deployment_target)"
+        cyrus_macos_version="$(python cmake/modules/json_get.py dependencies.lock.json cyrus_sasl_macos version)"
+        cyrus_macos_revision="$(python cmake/modules/json_get.py dependencies.lock.json cyrus_sasl_macos revision)"
         cyrus_version="$(python cmake/modules/json_get.py dependencies.lock.json cyrus_sasl_windows version)"
         cyrus_revision="$(python cmake/modules/json_get.py dependencies.lock.json cyrus_sasl_windows revision)"
         cyrus_repository="$(python cmake/modules/json_get.py dependencies.lock.json cyrus_sasl_windows repository)"
@@ -52,7 +79,20 @@ runs:
           echo "dependencies.lock.json: invalid Windows Cyrus SASL source or bundle version" >&2
           exit 1
         fi
+        if [[ ! "$macos_openssl_version" =~ ^3\.[0-9]+\.[0-9]+$ ||
+              ! "$macos_openssl_revision" =~ ^r[0-9]+$ ||
+              ! "$macos_openssl_sha256" =~ ^[0-9a-f]{64}$ ||
+              ! "$macos_target" =~ ^[0-9]+\.[0-9]+$ ||
+              ! "$cyrus_macos_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
+              ! "$cyrus_macos_revision" =~ ^r[0-9]+$ ]]; then
+          echo "dependencies.lock.json: invalid macOS dependency version, target or digest" >&2
+          exit 1
+        fi
         {
+          printf 'macos_openssl_version=%s\nmacos_openssl_sha256=%s\n' "$macos_openssl_version" "$macos_openssl_sha256"
+          printf 'macos_openssl_tag=deps-openssl-%s-%s\nmacos_deployment_target=%s\n' "$macos_openssl_version" "$macos_openssl_revision" "$macos_target"
+          printf 'cyrus_macos_version=%s\ncyrus_macos_revision=%s\n' "$cyrus_macos_version" "$cyrus_macos_revision"
+          printf 'cyrus_macos_tag=deps-cyrus-sasl-%s-%s\n' "$cyrus_macos_version" "$cyrus_macos_revision"
           printf 'qt_version=%s\nandroid_openssl_commit=%s\n' "$qt_version" "$openssl_commit"
           printf 'cyrus_windows_version=%s\ncyrus_windows_revision=%s\n' "$cyrus_version" "$cyrus_revision"
           printf 'cyrus_windows_tag=deps-cyrus-sasl-%s-%s\n' "$cyrus_version" "$cyrus_revision"

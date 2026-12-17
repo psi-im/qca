@@ -1,0 +1,149 @@
+name: macOS OpenSSL dependency bundles
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-openssl-dependency-bundles
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.status.outputs.ready }}
+      version: ${{ steps.lock.outputs.macos_openssl_version }}
+      sha256: ${{ steps.lock.outputs.macos_openssl_sha256 }}
+      tag: ${{ steps.lock.outputs.macos_openssl_tag }}
+      target: ${{ steps.lock.outputs.macos_deployment_target }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: lock
+        uses: ./.github/actions/load-dependency-lock
+      - id: status
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.lock.outputs.macos_openssl_tag }}
+        run: |
+          set -euo pipefail
+          if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" 2>error.log); then
+            ready=$(jq -r --arg base "${TAG#deps-}" '
+              [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $assets
+              | (.draft | not) and (["arm64", "x86_64"] | all(. as $arch |
+                ($base + "-macos-" + $arch + ".tar.gz") as $name |
+                ($assets | index($name) != null and index($name + ".sha256") != null)))
+            ' <<< "$release")
+          elif grep -q '(HTTP 404)' error.log; then
+            ready=false
+          else
+            cat error.log >&2
+            exit 1
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: inspect
+    if: needs.inspect.outputs.ready != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Compile and verify static OpenSSL
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.inspect.outputs.version }}
+          SOURCE_SHA256: ${{ needs.inspect.outputs.sha256 }}
+          TARGET: ${{ needs.inspect.outputs.target }}
+          TAG: ${{ needs.inspect.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/build-macos-openssl.sh "$VERSION" "$SOURCE_SHA256" "$TARGET" "$ARCH" "$PWD/openssl-bundle"
+          asset="${TAG#deps-}-macos-$ARCH.tar.gz"
+          mkdir assets
+          tar -czf "assets/$asset" -C openssl-bundle .
+          (cd assets; shasum -a 256 "$asset" > "$asset.sha256")
+      - uses: actions/upload-artifact@v6
+        with:
+          name: openssl-macos-${{ matrix.arch }}
+          path: assets/
+          if-no-files-found: error
+
+  publish:
+    needs: [inspect, build]
+    if: needs.inspect.outputs.ready != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: openssl-macos-*
+          merge-multiple: true
+          path: assets
+      - name: Publish verified architecture-specific dependency bundles
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.inspect.outputs.tag }}
+          TARGET: ${{ needs.inspect.outputs.target }}
+          RELEASE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          cd assets
+          for arch in arm64 x86_64; do
+            asset="${TAG#deps-}-macos-$arch.tar.gz"
+            sha256sum -c "$asset.sha256"
+          done
+          # Never overwrite an existing immutable asset. A partially uploaded
+          # release can be completed by rerunning this workflow.
+          if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" 2>error.log); then
+            echo "Completing existing dependency release $TAG"
+          elif grep -q '(HTTP 404)' error.log; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$RELEASE_SHA" \
+              --title "$TAG" --notes "Static OpenSSL for macOS $TARGET and newer (ARM64 and x86-64)." --prerelease
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
+          else
+            cat error.log >&2
+            exit 1
+          fi
+          for arch in arm64 x86_64; do
+            asset="${TAG#deps-}-macos-$arch.tar.gz"
+            if jq -e --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded" and .size > 0)' <<< "$release" >/dev/null; then
+              # A resumed build need not produce byte-identical tar archives.
+              # Recreate a missing checksum from the actual published archive.
+              mkdir -p resume
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D resume -p "$asset"
+              (cd resume; sha256sum "$asset") > "$asset.sha256"
+            else
+              gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+            if ! jq -e --arg name "$asset.sha256" '.assets[] | select(.name == $name and .state == "uploaded" and .size > 0)' <<< "$release" >/dev/null; then
+              gh release upload "$TAG" "$asset.sha256" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          # Check the published bytes agree with their recorded checksum even
+          # if this run had to resume an interrupted upload.
+          mkdir published
+          for arch in arm64 x86_64; do
+            asset="${TAG#deps-}-macos-$arch.tar.gz"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -D published -p "$asset" -p "$asset.sha256"
+            (cd published; sha256sum -c "$asset.sha256")
+          done

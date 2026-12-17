@@ -205,12 +205,16 @@ jobs:
         with:
           qt-version: ${{ steps.dependency_lock.outputs.qt_version }}
           platform: ${{ matrix.platform }}
-          cyrus-version: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_version || env.CYRUS_VERSION }}
-          cyrus-revision: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_revision || env.CYRUS_REVISION }}
-          cyrus-tag: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_tag || env.CYRUS_TAG }}
+          cyrus-version: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_version || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_version || env.CYRUS_VERSION }}
+          cyrus-revision: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_revision || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_revision || env.CYRUS_REVISION }}
+          cyrus-tag: ${{ matrix.platform == 'windows-x64' && needs.ensure_cyrus_bundles.outputs.windows_tag || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_tag || env.CYRUS_TAG }}
           install-prefix: ${{ github.workspace }}/sdk
           build-type: RelWithDebInfo
       - run: cmake --install build --config RelWithDebInfo
+      - name: Verify macOS SDK deployment targets and static OpenSSL
+        if: runner.os == 'macOS' && steps.dependency_lock.outputs.macos_deployment_target != ''
+        shell: bash
+        run: python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" sdk
       - name: Install bundled Cyrus SASL license
         shell: bash
         run: |

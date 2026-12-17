@@ -101,8 +101,7 @@ runs:
 
     - name: Install OpenSSL on macOS
       if: runner.os == 'macOS'
-      shell: bash
-      run: brew install openssl@3
+      uses: ./.github/actions/setup-macos-openssl
 
     - name: Configure Windows
       if: runner.os == 'Windows'
@@ -120,6 +119,17 @@ runs:
           -DBUILD_PLUGINS="ossl;cyrus-sasl;wincrypto;wingss" `
           -DSasl2_ROOT="$pwd/cyrus" -DSASL2_USE_STATIC_LIBS=ON
 
+    - name: Check Cyrus macOS archive and install OpenSSL license
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        SDK_DIR: ${{ inputs.install-prefix }}
+      run: |
+        set -euo pipefail
+        python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" cyrus/lib/libsasl2.a
+        mkdir -p "$SDK_DIR/share/licenses/qca3/openssl"
+        cp "$OPENSSL_ROOT_DIR/licenses/OpenSSL-LICENSE.txt" "$SDK_DIR/share/licenses/qca3/openssl/"
+
     - name: Configure macOS
       if: runner.os == 'macOS'
       shell: bash
@@ -128,7 +138,11 @@ runs:
           -DCMAKE_BUILD_TYPE="${{ inputs.build-type }}" \
           -DCMAKE_INSTALL_PREFIX="${{ inputs.install-prefix }}" \
           -DCMAKE_INSTALL_NAME_DIR='@rpath' \
-          -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+          -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
+          -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" -DOPENSSL_USE_STATIC_LIBS=TRUE \
+          -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_ROOT_DIR/lib/libcrypto.a" \
+          -DOPENSSL_SSL_LIBRARY="$OPENSSL_ROOT_DIR/lib/libssl.a" \
+          -DOPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include" \
           -DOSX_FRAMEWORK=OFF \
           -DUSE_RELATIVE_PATHS=ON \
           -DBUILD_WITH_QT6=ON -DBUILD_TESTS=OFF -DBUILD_TOOLS=ON \
