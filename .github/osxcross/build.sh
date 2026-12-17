@@ -67,6 +67,32 @@ for plugin in ossl cyrus-sasl; do
         exit 1
     fi
 done
+# CMake's install_name_tool edits invalidate linker-generated signatures.
+# Sign the installed files, not symlinks, after all binary modifications.
+signed=0
+while IFS= read -r -d '' binary; do
+    if [[ $(file -b "$binary") != *Mach-O* ]]; then
+        continue
+    fi
+    echo "Ad-hoc signing $binary"
+    rcodesign sign "$binary"
+    # rcodesign 0.29.0 reports a missing CMS signature as a verification
+    # problem even for an intentional ad-hoc signature. Accept only that
+    # exact diagnostic, never code digest or Mach-O validation failures.
+    if verification=$(rcodesign verify "$binary"); then
+        printf '%s\n' "$verification"
+    else
+        status=$?
+        printf '%s\n' "$verification"
+        if [[ "$status" != 1 || "$verification" != "no cryptographic signature present" ]]; then
+            echo "Signature verification failed for $binary" >&2
+            exit 1
+        fi
+    fi
+    echo "Verified ad-hoc signature: $binary"
+    signed=$((signed + 1))
+done < <(find "$sdk" -type f -print0)
+test "$signed" -gt 0
 python3 .github/scripts/verify-macos-target.py "$arch" "$target" "$sdk"
 # Cross-link a real consumer after relocation, but never attempt to execute it on Linux.
 mv "$sdk" "$work/relocated-sdk"

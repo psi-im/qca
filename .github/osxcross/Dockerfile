@@ -33,3 +33,16 @@ RUN set -eux; \
     command -v o64-clang; command -v oa64-clang; \
     file /opt/qt-host/current/libexec/moc; \
     /opt/qt-host/current/libexec/moc -v
+
+# A pinned cross-platform signer; the installed binary is statically linked.
+RUN set -eux; \
+    name=apple-codesign-0.29.0-x86_64-unknown-linux-musl; \
+    archive="/tmp/$name.tar.gz"; \
+    curl --fail --silent --show-error --location --retry 3 \
+      "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/$name.tar.gz" \
+      -o "$archive"; \
+    echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $archive" | sha256sum -c -; \
+    tar -xzf "$archive" -C /tmp "$name/rcodesign"; \
+    install -m 0755 "/tmp/$name/rcodesign" /usr/local/bin/rcodesign; \
+    rm -rf "$archive" "/tmp/$name"; \
+    rcodesign --version
