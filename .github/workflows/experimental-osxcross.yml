@@ -1,0 +1,22 @@
+name: Experimental macOS cross-build
+on:
+  push:
+    branches: [experiment/osxcross-macos]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: qca-osxcross-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cross-build:
+    if: github.ref == 'refs/heads/experiment/osxcross-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check reachable QCA version tag
+        run: git describe --tags --abbrev=0 --match 'v[0-9]*'
+      - uses: ./.github/actions/build-qca-osxcross

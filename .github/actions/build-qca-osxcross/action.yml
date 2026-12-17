@@ -1,0 +1,76 @@
+name: Cross-build macOS QCA SDKs
+description: Build, sign, audit and package both macOS architectures on Linux
+runs:
+  using: composite
+  steps:
+    - id: lock
+      uses: ./.github/actions/load-dependency-lock
+    - name: Download locked native macOS dependencies
+      env:
+        GH_TOKEN: ${{ github.token }}
+        OPENSSL_TAG: ${{ steps.lock.outputs.macos_openssl_tag }}
+        OPENSSL_VERSION: ${{ steps.lock.outputs.macos_openssl_version }}
+        OPENSSL_SOURCE_SHA256: ${{ steps.lock.outputs.macos_openssl_sha256 }}
+        MACOS_TARGET: ${{ steps.lock.outputs.macos_deployment_target }}
+        CYRUS_TAG: ${{ steps.lock.outputs.cyrus_macos_tag }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        for arch in x86_64 arm64; do
+          work="$PWD/_osxcross/$arch"
+          mkdir -p "$work/"{openssl,cyrus,downloads}
+          asset="${OPENSSL_TAG#deps-}-macos-$arch.tar.gz"
+          gh release download "$OPENSSL_TAG" --repo psi-im/qca \
+            -p "$asset" -p "$asset.sha256" -D "$work/downloads"
+          (cd "$work/downloads"; sha256sum -c "$asset.sha256")
+          tar -xzf "$work/downloads/$asset" -C "$work/openssl"
+          grep -Fx "openssl=$OPENSSL_VERSION" "$work/openssl/openssl-bundle.txt"
+          grep -Fx "arch=$arch" "$work/openssl/openssl-bundle.txt"
+          grep -Fx "macos-deployment-target=$MACOS_TARGET" "$work/openssl/openssl-bundle.txt"
+          grep -Fx "source-sha256=$OPENSSL_SOURCE_SHA256" "$work/openssl/openssl-bundle.txt"
+          asset="${CYRUS_TAG#deps-}-macos-$arch.tar.gz"
+          gh release download "$CYRUS_TAG" --repo psi-im/qca -p "$asset" -D "$work/downloads"
+          tar -xzf "$work/downloads/$asset" -C "$work/cyrus"
+        done
+    - name: Build local Qt and osxcross image
+      shell: bash
+      run: |
+        docker build --progress=plain \
+          --build-arg QT_VERSION="${{ steps.lock.outputs.qt_version }}" \
+          -t qca-osxcross:local .github/osxcross
+    - name: Cross-build macOS x86_64 and arm64 SDKs
+      shell: bash
+      run: |
+        set -euo pipefail
+        failed=0
+        for arch in x86_64 arm64; do
+          echo "::group::macOS $arch"
+          if ! docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$PWD:/src" -w /src qca-osxcross:local \
+              bash .github/osxcross/build.sh "$arch"; then
+            echo "::error::Cross-build failed for $arch"
+            failed=1
+          fi
+          echo "::endgroup::"
+        done
+        exit "$failed"
+    - uses: actions/upload-artifact@v6
+      with:
+        name: qca3-qt6-macos-x86_64
+        path: _osxcross/x86_64/sdk/
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v6
+      with:
+        name: qca3-qt6-macos-x86_64-symbols
+        path: _osxcross/x86_64/symbols/
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v6
+      with:
+        name: qca3-qt6-macos-arm64
+        path: _osxcross/arm64/sdk/
+        if-no-files-found: error
+    - uses: actions/upload-artifact@v6
+      with:
+        name: qca3-qt6-macos-arm64-symbols
+        path: _osxcross/arm64/symbols/
+        if-no-files-found: error
