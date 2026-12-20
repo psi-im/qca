@@ -8,39 +8,30 @@ sdk=$work/sdk
 target=$(python3 cmake/modules/json_get.py dependencies.lock.json macos_openssl deployment_target)
 qt=$(python3 cmake/modules/json_get.py dependencies.lock.json qt version)
 case "$arch" in
-  x86_64) compiler=$(command -v o64-clang); triple=x86_64 ;;
-  arm64) compiler=$(command -v oa64-clang); triple=aarch64 ;;
+  x86_64) triple=x86_64 ;;
+  arm64) triple=aarch64 ;;
   *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
 esac
-sysroot=$(find /osxcross/SDK -maxdepth 1 -name 'MacOSX*.sdk' -print -quit)
-test -d "$sysroot"
+# Packaging needs the architecture-specific Mach-O tools; CMake target selection
+# itself is handled by the shared driver.
+configure=/opt/ci-toolkit/osxcross/configure.sh
 ar=$(find /osxcross/bin -maxdepth 1 -name "$triple-apple-darwin*-ar" -print -quit)
 if [[ -z "$ar" && "$arch" == arm64 ]]; then
     ar=$(find /osxcross/bin -maxdepth 1 -name "arm64-apple-darwin*-ar" -print -quit)
 fi
 test -n "$ar"
 tool_prefix=${ar%-ar}
-echo "Target $arch, minimum macOS $target; sysroot $sysroot; compiler $compiler"
-"$compiler" --version
-file /opt/qt-host/current/libexec/moc
+echo "Target $arch, minimum macOS $target"
 python3 .github/scripts/verify-macos-target.py "$arch" "$target" \
     "$openssl/lib/libcrypto.3.dylib" "$openssl/lib/libssl.3.dylib" "$openssl/bin/openssl" "$cyrus/lib/libsasl2.a"
 rm -rf "$work/build" "$sdk" "$work/relocated-sdk" "$work/consumer" "$work/consumer-build"
 common=(
-  -G Ninja
-  "-DCMAKE_TOOLCHAIN_FILE=$PWD/.github/osxcross/toolchain.cmake"
-  "-DQCA_OSXCROSS_ARCH=$arch"
-  "-DQCA_OSXCROSS_TARGET=$target"
-  "-DQCA_OSXCROSS_SYSROOT=$sysroot"
-  "-DQCA_OSXCROSS_COMPILER=$compiler"
-  "-DQCA_OSXCROSS_TOOL_PREFIX=$tool_prefix"
-  "-DCMAKE_PREFIX_PATH=/opt/qt-target/current"
-  "-DQt6_DIR=/opt/qt-target/current/lib/cmake/Qt6"
-  "-DQT_HOST_PATH=/opt/qt-host/current"
   -DQT_FORCE_FIND_TOOLS=ON
   "-DOPENSSL_ROOT_DIR=$openssl" "-DSasl2_ROOT=$cyrus"
 )
-cmake -S . -B "$work/build" "${common[@]}" \
+OSXCROSS_SOURCE_DIR="$PWD" OSXCROSS_BUILD_DIR="$work/build" \
+  OSXCROSS_EXTRA_ROOTS="$openssl;$cyrus" \
+  bash "$configure" "$arch" "$target" "${common[@]}" \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   "-DCMAKE_INSTALL_PREFIX=$sdk" -DCMAKE_INSTALL_NAME_DIR='@rpath' \
   -DCMAKE_MODULE_LINKER_FLAGS=-Wl,-headerpad_max_install_names \
@@ -157,9 +148,10 @@ cat > "$work/consumer/main.cpp" <<'CPP'
 #include <QtCrypto>
 int main() { QCA::Initializer init; return 0; }
 CPP
-cmake -S "$work/consumer" -B "$work/consumer-build" "${common[@]}" \
-    "-DQca3-qt6_DIR=$work/relocated-sdk/lib/cmake/Qca3-qt6" \
-    "-DQCA_OSXCROSS_EXTRA_ROOT=$work/relocated-sdk"
+OSXCROSS_SOURCE_DIR="$work/consumer" OSXCROSS_BUILD_DIR="$work/consumer-build" \
+    OSXCROSS_EXTRA_ROOTS="$openssl;$cyrus;$work/relocated-sdk" \
+    bash "$configure" "$arch" "$target" "${common[@]}" \
+    "-DQca3-qt6_DIR=$work/relocated-sdk/lib/cmake/Qca3-qt6"
 cmake --build "$work/consumer-build" --parallel "$(nproc)"
 python3 .github/scripts/verify-macos-target.py "$arch" "$target" "$work/consumer-build/qca-consumer"
 mv "$work/relocated-sdk" "$sdk"
