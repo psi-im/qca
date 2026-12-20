@@ -350,7 +350,6 @@ jobs:
         id: build-qca
         with:
           qt-version: ${{ steps.dependency_lock.outputs.qt_version }}
-          qt-arch: ${{ matrix.qt_arch }}
           abi: ${{ matrix.abi }}
           ndk-version: ${{ env.ANDROID_NDK_VERSION }}
           android-api: ${{ env.ANDROID_API }}
@@ -360,7 +359,7 @@ jobs:
           install-prefix: ${{ github.workspace }}/sdk
           build-type: RelWithDebInfo
       - name: Install and verify SDK
-        shell: bash
+        shell: ci-android {0}
         run: |
           cmake --install build
           mkdir -p sdk/share/licenses/qca3/cyrus-sasl
@@ -374,9 +373,7 @@ jobs:
             exit 1
           fi
       - name: Extract Android debug symbols and strip SDK
-        shell: bash
-        env:
-          ANDROID_NDK_ROOT: ${{ steps.build-qca.outputs.ndk-path }}
+        shell: ci-android {0}
         run: |
           set -euo pipefail
           toolchain_bin="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -403,7 +400,7 @@ jobs:
           test -n "$(find symbols -type f -name '*.debug' -print -quit)"
 
       - name: Compile consumer after relocating SDK
-        shell: bash
+        shell: ci-android {0}
         run: |
           mv sdk relocated-sdk
           mkdir consumer
