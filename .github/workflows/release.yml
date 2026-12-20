@@ -149,7 +149,7 @@ jobs:
             qca3-deb-ubuntu-26.04-symbols
             qca3-deb-debian-13
             qca3-deb-debian-13-symbols
-            qca3-qt5-windows-x64
+            qca3-qt5-windows-msvc142-x64
             qca3-qt6-windows-x64
             qca3-qt6-windows-x64-symbols
             qca3-qt6-macos-arm64
@@ -278,7 +278,7 @@ jobs:
             qca3-deb-ubuntu-26.04-symbols
             qca3-deb-debian-13
             qca3-deb-debian-13-symbols
-            qca3-qt5-windows-x64
+            qca3-qt5-windows-msvc142-x64
             qca3-qt6-windows-x64
             qca3-qt6-windows-x64-symbols
             qca3-qt6-macos-arm64
