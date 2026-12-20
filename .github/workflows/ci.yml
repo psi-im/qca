@@ -455,7 +455,6 @@ jobs:
       - uses: ./.github/actions/build-qca-android
         with:
           qt-version: ${{ steps.dependency_lock.outputs.qt_version }}
-          qt-arch: ${{ matrix.qt_arch }}
           abi: ${{ matrix.abi }}
           ndk-version: ${{ env.ANDROID_NDK_VERSION }}
           android-api: ${{ env.ANDROID_API }}
@@ -469,7 +468,7 @@ jobs:
           test -n "$(find build -type f -name '*qca-ossl*.so' -print -quit)"
           test -n "$(find build -type f -name '*qca-cyrus-sasl*.so' -print -quit)"
       - name: Build native-only Android smoke test
-        shell: bash
+        shell: ci-android {0}
         run: |
           set -euo pipefail
           qt_cmake=$(find "$QT_ROOT_DIR" -type f -name qt-cmake -print -quit)
@@ -486,7 +485,7 @@ jobs:
       - name: Identify Java for Gradle cache
         id: gradle-cache-jdk
         if: matrix.abi == 'x86_64'
-        shell: bash
+        shell: ci-android {0}
         run: |
           set -euo pipefail
           java -version
@@ -509,7 +508,7 @@ jobs:
             gradle-deps-v3-${{ runner.os }}-${{ runner.arch }}-jdk${{ steps.gradle-cache-jdk.outputs.version }}-qt${{ steps.dependency_lock.outputs.qt_version }}-native-smoke-release-
       - name: Package native-only smoke test
         if: matrix.abi == 'x86_64'
-        shell: bash
+        shell: ci-android {0}
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/qca-android-package.log"
@@ -553,13 +552,13 @@ jobs:
           disable-animations: true
           script: bash unittest/androidnative/run-apk.sh build-native
       - name: Install and relocate SDK
-        shell: bash
+        shell: ci-android {0}
         run: |
           cmake --install build
           test -n "$(find sdk -type f -name '*qca-android*.so' -print -quit)"
           mv sdk relocated-sdk
       - name: Compile relocated SDK consumer
-        shell: bash
+        shell: ci-android {0}
         run: |
           mkdir consumer
           cat > consumer/CMakeLists.txt <<'CMAKE'
