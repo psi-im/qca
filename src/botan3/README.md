@@ -31,9 +31,10 @@ Windows, macOS and Android targets; it rejects differences in the source
 selection or common headers. Only the generated target_info.h is replaced
 with QCA's small compiler-driven configuration; upstream arithmetic files
 are otherwise unchanged except for normalized line endings and one documented
-MSVC v142 compatibility adjustment: the constexpr prime table definition
-explicitly retains the external linkage declared by its header. The table
-contents and compile-time grouping are unchanged. The single
+MSVC v142 compatibility adjustment: the prime table is defined as a single
+inline constexpr array in numthry.h instead of separate extern const and
+constexpr declarations. Its contents, array type, compile-time grouping and
+shared identity across translation units are unchanged. The single
 upstream tree and its manifest are checked in.
 
 The allocator is replaced by QCA's own secure memory adapter. Symbols are
