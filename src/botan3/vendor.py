@@ -73,6 +73,13 @@ def main():
                 differing = sorted(k for k in files.keys() | common.keys()
                                    if files.get(k) != common.get(k))
                 raise SystemExit(f"Non-portable upstream selection for {os}/{cpu}/{cc}: {differing}")
+        # MSVC v142 does not inherit external linkage from the preceding
+        # extern const declaration when defining this constexpr array.
+        primes = "src/math/numbertheory/primes.cpp"
+        declaration = b"constexpr uint16_t PRIMES[PRIME_TABLE_SIZE + 1] = {"
+        if files[primes].count(declaration) != 1:
+            raise SystemExit("Review the MSVC v142 PRIMES linkage workaround")
+        files[primes] = files[primes].replace(declaration, b"extern " + declaration, 1)
         metadata = {
             **pinned,
             "vendor_format": 1,
