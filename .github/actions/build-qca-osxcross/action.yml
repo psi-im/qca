@@ -33,13 +33,15 @@ runs:
           gh release download "$CYRUS_TAG" --repo psi-im/qca -p "$asset" -D "$work/downloads"
           tar -xzf "$work/downloads/$asset" -C "$work/cyrus"
         done
-    - name: Build local Qt and osxcross image
-      shell: bash
-      run: |
-        docker build --progress=plain \
-          --build-arg QT_VERSION="${{ steps.lock.outputs.qt_version }}" \
-          -t qca-osxcross:local .github/osxcross
+    - name: Set up shared Qt and osxcross image
+      id: image
+      uses: Ri0n/ci-toolkit/actions/setup-osxcross@7f8547215f2aa88d8c6bdd8d09b6f8db130a98bc
+      with:
+        qt-version: ${{ steps.lock.outputs.qt_version }}
+        qt-modules: ''
     - name: Cross-build macOS x86_64 and arm64 SDKs
+      env:
+        IMAGE: ${{ steps.image.outputs.image }}
       shell: bash
       run: |
         set -euo pipefail
@@ -47,7 +49,7 @@ runs:
         for arch in x86_64 arm64; do
           echo "::group::macOS $arch"
           if ! docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-              -v "$PWD:/src" -w /src qca-osxcross:local \
+              -v "$PWD:/src" -w /src "$IMAGE" \
               bash .github/osxcross/build.sh "$arch"; then
             echo "::error::Cross-build failed for $arch"
             failed=1
