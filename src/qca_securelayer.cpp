@@ -292,6 +292,7 @@ public:
     int                           con_minSSF, con_maxSSF;
     QStringList                   con_cipherSuites;
     QStringList                   srtpProfiles;
+    QByteArray                    applicationProtocols;
     bool                          tryCompress;
     int                           packet_mtu;
     QList<CertificateInfoOrdered> issuerList;
@@ -427,6 +428,7 @@ public:
             con_maxSSF       = -1;
             con_cipherSuites = QStringList();
             srtpProfiles.clear();
+            applicationProtocols.clear();
             tryCompress = false;
             packet_mtu  = -1;
             issuerList.clear();
@@ -446,6 +448,16 @@ public:
         server = serverMode;
 
         c->setup(serverMode, host, tryCompress);
+        if (!serverMode && !applicationProtocols.isEmpty()) {
+            auto *alpn = dynamic_cast<TLSApplicationProtocolContext *>(c);
+            if (!alpn || !alpn->supportsClientAlpn()) {
+                errorCode = TLS::ErrorInit;
+                actionQueue += Action(Action::InitError);
+                actionTrigger.start();
+                return;
+            }
+            alpn->setClientAlpn(applicationProtocols);
+        }
 
         if (con_ssfMode)
             c->setConstraints(con_minSSF, con_maxSSF);
@@ -538,8 +550,10 @@ public:
             peerCert = c->peerCertificateChain();
             if (!peerCert.isEmpty()) {
                 peerValidity = c->peerCertificateValidity();
-                if (peerValidity == ValidityGood && !host.isEmpty() && !peerCert.primary().matchesHostName(host))
-                    hostMismatch = true;
+                if (peerValidity == ValidityGood && !host.isEmpty()) {
+                    const auto *native = dynamic_cast<const TLSPeerNameContext *>(c);
+                    hostMismatch = (native && native->peerNameMismatch()) || !peerCert.primary().matchesHostName(host);
+                }
             }
 
             if (connect_peerCertificateAvailable) {
@@ -997,6 +1011,31 @@ void TLS::setSession(const TLSSession &session)
 bool TLS::canCompress() const
 {
     return d->c && d->c->canCompress();
+}
+
+TLSPeerNameContext::~TLSPeerNameContext() = default;
+TLSApplicationProtocolContext::~TLSApplicationProtocolContext() = default;
+
+bool TLS::setApplicationProtocols(const QList<QByteArray> &protocols)
+{
+    const auto *alpn = dynamic_cast<const TLSApplicationProtocolContext *>(d->c);
+    if (d->mode != Stream || !alpn || !alpn->supportsClientAlpn())
+        return false;
+    QByteArray wire;
+    for (const auto &name : protocols) {
+        if (name.isEmpty() || name.size() > 255 || wire.size() + 1 + name.size() > 65533)
+            return false;
+        wire.append(char(name.size()));
+        wire.append(name);
+    }
+    d->applicationProtocols = wire;
+    return true;
+}
+
+QByteArray TLS::negotiatedApplicationProtocol() const
+{
+    const auto *alpn = dynamic_cast<const TLSApplicationProtocolContext *>(d->c);
+    return alpn && isHandshaken() ? alpn->selectedAlpn() : QByteArray();
 }
 
 bool TLS::canSetHostName() const

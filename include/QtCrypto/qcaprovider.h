@@ -2282,6 +2282,31 @@ public:
     }
 };
 
+/** Optional extension for providers that check names during native chain
+    validation. A pure name mismatch must remain distinguishable from an
+    invalid chain for applications that use service-specific identifiers. */
+class QCA_EXPORT TLSPeerNameContext
+{
+public:
+    virtual ~TLSPeerNameContext();
+    virtual bool peerNameMismatch() const = 0;
+};
+
+/**
+   Optional client ALPN provider extension. Implement alongside TLSContext
+   to avoid changing the vtable of existing plugins. The wire list contains
+   RFC 7301 one-byte length-prefixed names without the outer vector length.
+   Store it for the next client handshake and clear it on reset.
+*/
+class QCA_EXPORT TLSApplicationProtocolContext
+{
+public:
+    virtual ~TLSApplicationProtocolContext();
+    virtual bool supportsClientAlpn() const = 0;
+    virtual void setClientAlpn(const QByteArray &wireList) = 0;
+    virtual QByteArray selectedAlpn() const = 0;
+};
+
 /**
    \class TLSContext qcaprovider.h QtCrypto
 

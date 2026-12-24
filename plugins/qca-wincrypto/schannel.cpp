@@ -4,6 +4,7 @@
 #include "native_keys.h"
 #include "native_tls.h"
 #include <QElapsedTimer>
+#include <QOperatingSystemVersion>
 #include <QQueue>
 #include <QTimeZone>
 #include <QTimer>
@@ -15,6 +16,7 @@
 #include <winternl.h>
 #define SCHANNEL_USE_BLACKLISTS
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <deque>
 #include <limits>
@@ -190,7 +192,8 @@ Validity validateCertificate(PCCERT_CONTEXT           cert,
                              const QList<QByteArray> &crls,
                              UsageMode                usage,
                              ValidateFlags            flags,
-                             const QString           &host = QString())
+                             const QString           &host = QString(),
+                             bool                    *nameMismatch = nullptr)
 {
     if (!cert)
         return ErrorValidityUnknown;
@@ -263,8 +266,15 @@ Validity validateCertificate(PCCERT_CONTEXT           cert,
             status.cbSize = sizeof(status);
             if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status))
                 result = ErrorValidityUnknown;
-            else if (status.dwError)
-                result = status.dwError == CERT_E_CN_NO_MATCH ? ErrorInvalidPurpose : ErrorRejected;
+            else if (status.dwError == CERT_E_CN_NO_MATCH && nameMismatch) {
+                *nameMismatch = true;
+                // Require all remaining SSL policy checks to pass independently.
+                ssl.pwszServerName = nullptr;
+                status.dwError = 0;
+                if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status) || status.dwError)
+                    result = ErrorRejected;
+            } else if (status.dwError)
+                result = ErrorRejected;
         }
         CertFreeCertificateChain(chain);
     }
@@ -502,13 +512,19 @@ private:
                         break;
                     }
                     case CERT_ALT_NAME_OTHER_NAME:
-                        if (std::strcmp(name.pOtherName->pszObjId, "1.3.6.1.5.5.7.8.5") == 0) {
-                            Decoded<CERT_NAME_VALUE> xmpp(X509_UNICODE_ANY_STRING, name.pOtherName->Value);
-                            if (xmpp.value)
+                        if (name.pOtherName && name.pOtherName->pszObjId) {
+                            const auto *oid = name.pOtherName->pszObjId;
+                            const bool srv = std::strcmp(oid, "1.3.6.1.5.5.7.8.7") == 0;
+                            if (!srv && std::strcmp(oid, "1.3.6.1.5.5.7.8.5") != 0)
+                                break;
+                            Decoded<CERT_NAME_VALUE> value(X509_UNICODE_ANY_STRING, name.pOtherName->Value);
+                            if (value.value && value.value->dwValueType == (srv ? CERT_RDN_IA5_STRING : CERT_RDN_UTF8_STRING)) {
+                                const auto &data = value.value->Value;
                                 _props.subject += CertificateInfoPair(
-                                    XMPP,
-                                    QString::fromWCharArray(reinterpret_cast<const wchar_t *>(xmpp.value->Value.pbData),
-                                                            int(xmpp.value->Value.cbData / sizeof(wchar_t))));
+                                    srv ? SRVName : XMPP,
+                                    QString::fromWCharArray(reinterpret_cast<const wchar_t *>(data.pbData),
+                                                            int(data.cbData / sizeof(wchar_t))));
+                            }
                         }
                         break;
                     default:
@@ -547,7 +563,7 @@ Provider::Context *createCertificateContext(Provider *provider)
 }
 
 namespace {
-class WinTLS : public TLSContext
+class WinTLS : public TLSContext, public TLSPeerNameContext, public TLSApplicationProtocolContext
 {
 public:
     explicit WinTLS(Provider *p, bool datagram = false)
@@ -577,6 +593,8 @@ public:
         _ready.stop();
         release();
         _host.clear();
+        _nameMismatch = false;
+        _alpn.clear();
         _input.clear();
         _network.clear();
         wipe(_application);
@@ -622,6 +640,43 @@ public:
     bool canCompress() const override
     {
         return false;
+    }
+    bool peerNameMismatch() const override { return _nameMismatch; }
+    bool supportsClientAlpn() const override
+    {
+#ifdef QCA_HAVE_SCHANNEL_ALPN
+        return !_datagram && QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows8_1;
+#else
+        return false;
+#endif
+    }
+    void setClientAlpn(const QByteArray &wireList) override
+    {
+#ifdef QCA_HAVE_SCHANNEL_ALPN
+        // Both lengths are native-endian. Exclude trailing structure padding.
+        const ULONG listSize = ULONG(offsetof(SEC_APPLICATION_PROTOCOL_LIST, ProtocolList) + wireList.size());
+        const auto ext = SecApplicationProtocolNegotiationExt_ALPN;
+        const USHORT size = USHORT(wireList.size());
+        _alpn = QByteArray(reinterpret_cast<const char *>(&listSize), sizeof(listSize));
+        _alpn.append(reinterpret_cast<const char *>(&ext), sizeof(ext));
+        _alpn.append(reinterpret_cast<const char *>(&size), sizeof(size));
+        _alpn.append(wireList);
+#else
+        Q_UNUSED(wireList)
+#endif
+    }
+    QByteArray selectedAlpn() const override
+    {
+#ifdef QCA_HAVE_SCHANNEL_ALPN
+        SecPkgContext_ApplicationProtocol result {};
+        auto ctx = _ctx;
+        if (_handshaken && !_alpn.isEmpty()
+            && QueryContextAttributesW(&ctx, SECPKG_ATTR_APPLICATION_PROTOCOL, &result) == SEC_E_OK
+            && result.ProtoNegoStatus == SecApplicationProtocolNegotiationStatus_Success
+            && result.ProtoNegoExt == SecApplicationProtocolNegotiationExt_ALPN)
+            return QByteArray(reinterpret_cast<const char *>(result.ProtocolId), result.ProtocolIdSize);
+#endif
+        return {};
     }
     bool canSetHostName() const override
     {
@@ -1359,6 +1414,14 @@ private:
             const DWORD   request  = ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT | ISC_REQ_CONFIDENTIALITY |
                 ISC_REQ_EXTENDED_ERROR | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_STREAM | ISC_REQ_MANUAL_CRED_VALIDATION |
                 (_noClientCertificateRetry ? ISC_REQ_USE_SUPPLIED_CREDS : 0);
+            SecBufferDesc *incoming = shutdown || _input.isEmpty() ? nullptr : &input;
+#ifdef QCA_HAVE_SCHANNEL_ALPN
+            if (!_haveCtx && !shutdown && !_noClientCertificateRetry && !_alpn.isEmpty()) {
+                in[0] = {ULONG(_alpn.size()), SECBUFFER_APPLICATION_PROTOCOLS, _alpn.data()};
+                input.cBuffers = 1;
+                incoming = &input;
+            }
+#endif
             const auto status = InitializeSecurityContextW(
                 &_cred,
                 _haveCtx ? &_ctx : nullptr,
@@ -1367,7 +1430,7 @@ private:
                 request,
                 0,
                 SECURITY_NATIVE_DREP,
-                shutdown || _input.isEmpty() ? nullptr : &input,
+                incoming,
                 0,
                 &_ctx,
                 &output,
@@ -1488,7 +1551,7 @@ private:
         for (const auto &crl : _trusted.crls())
             crls += crl.toDER();
         _validity = validateCertificate(
-            cert, cert->hCertStore, trusted, crls, _server ? UsageTLSClient : UsageTLSServer, ValidateAll, _host);
+            cert, cert->hCertStore, trusted, crls, _server ? UsageTLSClient : UsageTLSServer, ValidateAll, _host, &_nameMismatch);
         CertFreeCertificateContext(cert);
         // As in other QCA providers, report validation to TLS::peerIdentityResult.
         // The caller must accept the identity before sending application data.
@@ -1595,6 +1658,8 @@ private:
     bool                      _handshaken = false, _eof = false, _closing = false;
     bool                      _postHandshake = false, _noClientCertificateRetry = false;
     int                       _minSSF = 0, _maxSSF = 256, _encoded = 0;
+    bool                      _nameMismatch = false;
+    QByteArray                _alpn;
     QString                   _host;
     QStringList               _suites;
     QByteArray                _input, _network;

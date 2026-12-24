@@ -41,6 +41,7 @@ private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
     void testCipherList();
+    void clientAlpn();
     void resetPendingStart_data();
     void resetPendingStart();
     void resetPendingUpdate_data();
@@ -70,6 +71,31 @@ void TLSUnitTest::initTestCase()
 void TLSUnitTest::cleanupTestCase()
 {
     delete m_init;
+}
+
+void TLSUnitTest::clientAlpn()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("tls", provider))
+        QSKIP("No OpenSSL provider");
+    QCA::TLS tls(nullptr, provider);
+    if (!tls.setApplicationProtocols({QByteArrayLiteral("imap")}))
+        QSKIP("No client ALPN support");
+    QVERIFY(!tls.setApplicationProtocols({QByteArray()}));
+    QVERIFY(!tls.setApplicationProtocols({QByteArray(256, 'a')}));
+    QList<QByteArray> oversized;
+    for (int i = 0; i < 256; ++i)
+        oversized.append(QByteArray(255, 'a'));
+    QVERIFY(!tls.setApplicationProtocols(oversized));
+    const auto extension = QByteArray::fromHex("00100007000504696d6170");
+    tls.startClient(QStringLiteral("example.test"));
+    QTRY_VERIFY(tls.bytesOutgoingAvailable() > 0);
+    QVERIFY(tls.readOutgoing().contains(extension));
+    QVERIFY(tls.negotiatedApplicationProtocol().isEmpty());
+    tls.reset();
+    tls.startClient(QStringLiteral("example.test"));
+    QTRY_VERIFY(tls.bytesOutgoingAvailable() > 0);
+    QVERIFY(!tls.readOutgoing().contains(extension));
 }
 
 void TLSUnitTest::resetPendingStart_data()

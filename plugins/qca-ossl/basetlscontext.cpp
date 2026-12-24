@@ -127,6 +127,28 @@ bool BaseOsslTLSContext::canCompress() const
     return false;
 }
 
+bool BaseOsslTLSContext::supportsClientAlpn() const
+{
+#ifdef HAVE_OPENSSL_CLIENT_ALPN
+    return true;
+#else
+    return false;
+#endif
+}
+
+QByteArray BaseOsslTLSContext::selectedAlpn() const
+{
+#ifdef HAVE_OPENSSL_CLIENT_ALPN
+    if (ssl && SSL_is_init_finished(ssl)) {
+        const unsigned char *data = nullptr;
+        unsigned int length = 0;
+        SSL_get0_alpn_selected(ssl, &data, &length);
+        return QByteArray(reinterpret_cast<const char *>(data), int(length));
+    }
+#endif
+    return {};
+}
+
 bool BaseOsslTLSContext::canSetHostName() const
 {
 #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
@@ -588,6 +610,7 @@ void BaseOsslTLSContext::reset()
     key  = PrivateKey();
 
     targetHostName.clear();
+    alpnOffer.clear();
     receivedHostName.clear();
     srtpProfiles.clear();
     clientHelloSeen = false;
@@ -1132,6 +1155,15 @@ bool BaseOsslTLSContext::init()
             context = nullptr;
             return false;
         }
+    }
+#endif
+
+#ifdef HAVE_OPENSSL_CLIENT_ALPN
+    if (!alpnOffer.isEmpty()
+        && SSL_set_alpn_protos(ssl, reinterpret_cast<const unsigned char *>(alpnOffer.constData()), alpnOffer.size()) != 0) {
+        SSL_free(ssl);
+        ssl = nullptr;
+        return false;
     }
 #endif
 

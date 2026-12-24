@@ -152,6 +152,7 @@ static CertificateInfoOrdered mapToOrdered(const CertificateInfo &info)
     moveMapValues(&in, &out, DNS);
     moveMapValues(&in, &out, IPAddress);
     moveMapValues(&in, &out, XMPP);
+    moveMapValues(&in, &out, SRVName);
 
     // get remaining types
     const QList<CertificateInfoType> typesLeft = in.keys();
@@ -189,6 +190,7 @@ static const char IncorporationCountry_id[]  = "1.3.6.1.4.1.311.60.2.1.3";
 static const char URI_id[]                   = "GeneralName.uniformResourceIdentifier";
 static const char DNS_id[]                   = "GeneralName.dNSName";
 static const char IPAddress_id[]             = "GeneralName.iPAddress";
+static const char SRVName_id[]               = "1.3.6.1.5.5.7.8.7";
 static const char XMPP_id[]                  = "1.3.6.1.5.5.7.8.5";
 
 static const char DigitalSignature_id[]   = "KeyUsage.digitalSignature";
@@ -256,6 +258,9 @@ static QString knownToId(CertificateInfoTypeKnown k)
     case IPAddress:
         out = IPAddress_id;
         break;
+    case SRVName:
+        out = SRVName_id;
+        break;
     case XMPP:
         out = XMPP_id;
         break;
@@ -296,6 +301,8 @@ static int idToKnown(const QString &id)
         return DNS;
     else if (id == QLatin1String(IPAddress_id))
         return IPAddress;
+    else if (id == QLatin1String(SRVName_id))
+        return SRVName;
     else if (id == QLatin1String(XMPP_id))
         return XMPP;
     else
@@ -1773,6 +1780,65 @@ Certificate Certificate::fromPEMFile(const QString &fileName, ConvertResult *res
         return Certificate();
     }
     return fromPEM(pem, result, provider);
+}
+
+bool Certificate::matchesServiceIdentity(const QString &host, const QString &service) const
+{
+    if (isNull() || host.isEmpty() || host.contains(QChar(0)) || host.contains(QLatin1Char('*')))
+        return false;
+    const auto names = subjectInfoOrdered();
+    // Let Qt validate and canonicalize IPv6, including compressed forms.
+    if (host.contains(QLatin1Char(':'))) {
+        QUrl reference;
+        reference.setHost(host, QUrl::StrictMode);
+        if (reference.host().isEmpty() || host.contains(QLatin1Char('%')))
+            return false;
+        for (const auto &entry : names) {
+            if (entry.type() != IPAddress)
+                continue;
+            QUrl presented;
+            presented.setHost(entry.value(), QUrl::StrictMode);
+            if (presented.host() == reference.host())
+                return true;
+        }
+        return false;
+    }
+    const auto ip = ipaddr_str2bin(host);
+    if (!ip.isEmpty()) {
+        for (const auto &entry : names)
+            if (entry.type() == IPAddress && entry.value() == host)
+                return true;
+        return false;
+    }
+
+    auto domain = QString::fromLatin1(QUrl::toAce(host)).toLower();
+    if (domain.endsWith(QLatin1Char('.')))
+        domain.chop(1);
+    if (domain.isEmpty())
+        return false;
+    const auto dot = domain.indexOf(QLatin1Char('.'));
+    for (const auto &entry : names) {
+        const bool srv = entry.type() == SRVName;
+        if (!srv && entry.type() != DNS)
+            continue;
+        auto name = entry.value();
+        if (name.contains(QChar(0)) || name.toUtf8().size() != name.size())
+            continue;
+        if (srv) {
+            const auto split = name.indexOf(QLatin1Char('.'));
+            if (split < 2 || !service.startsWith(QLatin1Char('_'))
+                || name.left(split).compare(service, Qt::CaseInsensitive) != 0)
+                continue;
+            name.remove(0, split + 1);
+        }
+        if (name.compare(domain, Qt::CaseInsensitive) == 0)
+            return true;
+        // RFC 9525: a wildcard consumes exactly one complete leftmost label.
+        if (dot > 0 && name.startsWith(QStringLiteral("*."))
+            && name.mid(1).compare(domain.mid(dot), Qt::CaseInsensitive) == 0)
+            return true;
+    }
+    return false;
 }
 
 // check for ip addresses in iPAddress, dNSName, then commonName

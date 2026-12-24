@@ -39,6 +39,7 @@
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -621,6 +622,22 @@ static CertificateInfo get_cert_alt_name(const X509_EXTENSION *ex, bool &valid)
                 valid = false;
                 return {};
             }
+            static constexpr unsigned char srvOid[] = {0x2b, 6, 1, 5, 5, 7, 8, 7};
+            const auto *oid = OBJ_get0_data(other->type_id);
+            if (oid && OBJ_length(other->type_id) == sizeof(srvOid) && std::memcmp(oid, srvOid, sizeof(srvOid)) == 0) {
+                if (!other->value || other->value->type != V_ASN1_IA5STRING || !other->value->value.ia5string) {
+                    valid = false;
+                    return {};
+                }
+                const auto bytes = qca_ASN1_STRING_toByteArray(other->value->value.ia5string);
+                if (bytes.isEmpty() || bytes.contains(char(0))
+                    || std::any_of(bytes.cbegin(), bytes.cend(), [](unsigned char c) { return c > 127; })) {
+                    valid = false;
+                    return {};
+                }
+                info.insert(SRVName, QString::fromLatin1(bytes));
+                break;
+            }
             // An unrelated otherName does not prevent later XMPP names
             // from being parsed.
             if (!isXmppAddressOid(other->type_id))
@@ -645,7 +662,7 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
     if (!allocated)
         return nullptr;
     auto *name = allocated.get();
-    if (t.known() == XMPP) {
+    if (t.known() == XMPP || t.known() == SRVName) {
         OTHERNAME *other = OTHERNAME_new();
         if (!other)
             return nullptr;
@@ -653,20 +670,19 @@ static GENERAL_NAME *new_general_name(const CertificateInfoType &t, const QStrin
         name->d.otherName = other;
         // OTHERNAME_new initializes these members on supported ASN.1 backends.
         ASN1_OBJECT_free(other->type_id);
-#ifdef NID_XmppAddr
-        // Built-in objects have static storage and ASN1_OBJECT_free is a no-op.
-        other->type_id = OBJ_nid2obj(NID_XmppAddr);
-#else
-        other->type_id = OBJ_txt2obj("1.3.6.1.5.5.7.8.5", 1);
-#endif
+        const bool srv = t.known() == SRVName;
+        other->type_id = OBJ_txt2obj(srv ? "1.3.6.1.5.5.7.8.7" : "1.3.6.1.5.5.7.8.5", 1);
         if (!other->value)
             other->value = ASN1_TYPE_new();
-        ASN1_UTF8STRING *str = ASN1_UTF8STRING_new();
+        if (srv && (val.isEmpty() || val.contains(QChar(0)) || val.toUtf8().size() != val.size()))
+            return nullptr;
+        const int type = srv ? V_ASN1_IA5STRING : V_ASN1_UTF8STRING;
+        ASN1_STRING *str = ASN1_STRING_type_new(type);
         if (!other->type_id || !other->value || !str || qca_ASN1_STRING_set(str, val.toUtf8()) != 1) {
-            ASN1_UTF8STRING_free(str);
+            ASN1_STRING_free(str);
             return nullptr;
         }
-        ASN1_TYPE_set(other->value, V_ASN1_UTF8STRING, str);
+        ASN1_TYPE_set(other->value, type, str);
     } else if (t.known() == IPAddress) {
         // Use the native IPv4/IPv6 parser; reject embedded NULs before
         // passing the text to its null-terminated interface.

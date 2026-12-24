@@ -37,6 +37,8 @@
 #include "qca_publickey.h"
 #include <QObject>
 
+#define QCA_HAS_CLIENT_ALPN 1
+
 namespace QCA {
 
 /**
@@ -614,6 +616,17 @@ foreach(const CertificateInfoOrdered &info, tls->issuerList())
        \return true if the link can specify a hostname
     */
     bool canSetHostName() const;
+
+    /**
+       Configure a preference-ordered RFC 7301 offer before startClient().
+       Empty lists clear the offer. Invalid lists and unsupported providers
+       return false without changing the previous setting. Stream TLS only.
+       Settings survive successive connections until reset().
+    */
+    bool setApplicationProtocols(const QList<QByteArray> &protocols);
+
+    /** Selected ALPN protocol after a successful handshake, or empty. */
+    QByteArray negotiatedApplicationProtocol() const;
 
     /**
        Returns true if compression is enabled

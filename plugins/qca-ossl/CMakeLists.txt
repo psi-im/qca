@@ -93,6 +93,12 @@ if(TARGET ${qca_ossl_ssl} AND TARGET ${qca_ossl_crypto})
   " QCA_OSSL_HAS_ARGON2_API)
 
   set(CMAKE_REQUIRED_LIBRARIES ${qca_ossl_ssl} ${qca_ossl_crypto})
+  check_cxx_symbol_exists(SSL_set_alpn_protos "openssl/ssl.h" HAVE_OPENSSL_ALPN_SET)
+  check_cxx_symbol_exists(SSL_get0_alpn_selected "openssl/ssl.h" HAVE_OPENSSL_ALPN_GET)
+  if(HAVE_OPENSSL_ALPN_SET AND HAVE_OPENSSL_ALPN_GET)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_CLIENT_ALPN)
+  endif()
+
   check_cxx_symbol_exists(SSL_get_extms_support "openssl/ssl.h" HAVE_OPENSSL_EXTMS_SUPPORT)
   if(HAVE_OPENSSL_EXTMS_SUPPORT)
     list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_EXTMS_SUPPORT)

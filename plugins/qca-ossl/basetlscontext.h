@@ -31,7 +31,7 @@ namespace opensslQCAPlugin {
 
 QStringList supportedOsslSRTPProfiles();
 
-class BaseOsslTLSContext : public TLSContext
+class BaseOsslTLSContext : public TLSContext, public TLSApplicationProtocolContext
 {
     Q_OBJECT
 public:
@@ -63,6 +63,7 @@ public:
     Certificate           cert, peercert; // TODO: support cert chains
     PrivateKey            key;
     QString               targetHostName;
+    QByteArray            alpnOffer;
     QString               receivedHostName;
     QStringList           srtpProfiles;
     bool                  clientHelloSeen;
@@ -83,6 +84,9 @@ public:
     Provider::Context *clone() const override;
 
     void reset() override;
+    bool supportsClientAlpn() const override;
+    void setClientAlpn(const QByteArray &wireList) override { alpnOffer = wireList; }
+    QByteArray selectedAlpn() const override;
 
     // dummy verification function for SSL_set_verify()
     static int ssl_verify_callback(int preverify_ok, X509_STORE_CTX *x509_ctx);
