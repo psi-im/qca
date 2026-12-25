@@ -33,6 +33,13 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Cache MinGW compiler output
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/qca-mingw64
+          key: qca-mingw64-fedora44-qt6-v1-${{ github.sha }}
+          restore-keys: |
+            qca-mingw64-fedora44-qt6-v1-
       - name: Resolve release tag
         id: release_tag
         shell: bash
