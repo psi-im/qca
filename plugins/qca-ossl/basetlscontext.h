@@ -121,6 +121,24 @@ public:
     CertificateChain verifiedChain;
     void setClientAlpn(const QByteArray &wireList) override { alpnOffer = wireList; }
     QByteArray selectedAlpn() const override;
+    bool                         setServerAlpn(const QByteArray &list, TLS::AlpnPolicy policy) override;
+    bool                         setOcspPolicy(TLS::OcspPolicy policy) override;
+    bool                         setOcspResponse(const QByteArray &der) override;
+    TLS::OcspStatus              ocspStatus() const override
+    {
+        return ocspResult;
+    }
+    QByteArray peerOcspResponse() const override
+    {
+        return peerStaple;
+    }
+
+    QByteArray      serverAlpn, staple, peerStaple;
+    TLS::AlpnPolicy alpnPolicy = TLS::AlpnPolicy::Optional;
+    TLS::OcspPolicy ocspPolicy = TLS::OcspPolicy::Disabled;
+    TLS::OcspStatus ocspResult = TLS::OcspStatus::NotChecked;
+    static int selectAlpn(SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *);
+    static int statusCallback(SSL *, void *);
 
     // dummy verification function for SSL_set_verify()
     static int ssl_verify_callback(int preverify_ok, X509_STORE_CTX *x509_ctx);

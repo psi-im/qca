@@ -296,6 +296,10 @@ public:
     QStringList                   con_cipherSuites;
     QStringList                   srtpProfiles;
     QByteArray                    applicationProtocols;
+    QByteArray                    serverProtocols, staple, peerStaple;
+    AlpnPolicy                    alpnPolicy = AlpnPolicy::Optional;
+    OcspPolicy                    ocspPolicy = OcspPolicy::Disabled;
+    OcspStatus                    ocspResult = OcspStatus::NotChecked;
     bool                          tryCompress;
     int                           packet_mtu;
     QList<CertificateInfoOrdered> issuerList;
@@ -425,7 +429,15 @@ public:
             packet_to_net_encoded.clear();
         }
 
+        if (resetMode >= ResetSessionAndData) {
+            peerStaple.clear();
+            ocspResult = OcspStatus::NotChecked;
+        }
         if (resetMode >= ResetAll) {
+            serverProtocols.clear();
+            staple.clear();
+            alpnPolicy       = AlpnPolicy::Optional;
+            ocspPolicy       = OcspPolicy::Disabled;
             localCert        = CertificateChain();
             localKey         = PrivateKey();
             trusted          = CertificateCollection();
@@ -458,9 +470,12 @@ public:
         c->setup(serverMode, host, tryCompress);
         const auto offer = requestedSession;
         requestedSession = TLSSession();
-        if ((!range.isEmpty() && !c->setProtocolRange(range.first(), range.last()))
-            || (!groups.isEmpty() && !c->setGroups(groups))
-            || (!serverMode && !applicationProtocols.isEmpty() && !c->supportsFeature(TLSFeature::ClientALPN))) {
+        if ((!range.isEmpty() && !c->setProtocolRange(range.first(), range.last())) ||
+            (!groups.isEmpty() && !c->setGroups(groups)) ||
+            (serverMode && !serverProtocols.isEmpty() && !c->setServerAlpn(serverProtocols, alpnPolicy)) ||
+            (serverMode && !staple.isEmpty() && !c->setOcspResponse(staple)) ||
+            (!serverMode && ocspPolicy != OcspPolicy::Disabled && !c->setOcspPolicy(ocspPolicy)) ||
+            (!serverMode && !applicationProtocols.isEmpty() && !c->supportsFeature(TLSFeature::ClientALPN))) {
             errorCode = TLS::ErrorInit;
             actionQueue += Action(Action::InitError);
             actionTrigger.start();
@@ -479,8 +494,8 @@ public:
         c->setSRTPProfiles(srtpProfiles);
         if (serverMode)
             c->setIssuerList(issuerList);
-        if (!serverMode && !offer.isNull() && offer.provider() == c->provider()
-            && c->supportsFeature(TLSFeature::SessionResumption))
+        if (!serverMode && ocspPolicy == OcspPolicy::Disabled && !offer.isNull() && offer.provider() == c->provider() &&
+            c->supportsFeature(TLSFeature::SessionResumption))
             c->setSessionId(*static_cast<const TLSSessionContext *>(offer.context()));
         c->setMTU(packet_mtu);
 
@@ -705,6 +720,10 @@ public:
     void update_finished()
     {
         const TLSContext::Result r = c->result();
+        if (state == Handshaking && !server && ocspPolicy != OcspPolicy::Disabled) {
+            ocspResult = c->ocspStatus();
+            peerStaple = c->peerOcspResponse();
+        }
         if (r == TLSContext::Error) {
             if (state == Handshaking || state == Closing) {
                 reset(ResetSession);
@@ -1092,18 +1111,63 @@ bool TLS::canCompress() const
     return supportsFeature(TLSFeature::Compression);
 }
 
-bool TLS::setApplicationProtocols(const QList<QByteArray> &protocols)
+static bool encodeAlpn(const QList<QByteArray> &protocols, QByteArray &wire)
 {
-    if (d->mode != Stream || !supportsFeature(TLSFeature::ClientALPN))
-        return false;
-    QByteArray wire;
     for (const auto &name : protocols) {
         if (name.isEmpty() || name.size() > 255 || wire.size() + 1 + name.size() > 65533)
             return false;
         wire.append(char(name.size()));
         wire.append(name);
     }
+    return true;
+}
+
+bool TLS::setApplicationProtocols(const QList<QByteArray> &protocols)
+{
+    QByteArray wire;
+    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ClientALPN) ||
+        !encodeAlpn(protocols, wire))
+        return false;
     d->applicationProtocols = wire;
+    return true;
+}
+
+bool TLS::setServerApplicationProtocols(const QList<QByteArray> &protocols, AlpnPolicy policy)
+{
+    QByteArray wire;
+    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ServerALPN) ||
+        (policy != AlpnPolicy::Optional && policy != AlpnPolicy::Required) ||
+        (protocols.isEmpty() && policy == AlpnPolicy::Required) || !encodeAlpn(protocols, wire))
+        return false;
+    d->serverProtocols = wire;
+    d->alpnPolicy      = policy;
+    return true;
+}
+
+TLS::OcspStatus TLS::ocspStatus() const
+{
+    return d->ocspResult;
+}
+QByteArray TLS::peerOcspResponse() const
+{
+    return d->peerStaple;
+}
+
+bool TLS::setOcspPolicy(OcspPolicy policy)
+{
+    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ClientOCSP) ||
+        (policy != OcspPolicy::Disabled && policy != OcspPolicy::IfPresent && policy != OcspPolicy::Required))
+        return false;
+    d->ocspPolicy = policy;
+    return true;
+}
+
+bool TLS::setOcspResponse(const QByteArray &der)
+{
+    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ServerOCSP) ||
+        der.size() > 65531)
+        return false;
+    d->staple = der;
     return true;
 }
 

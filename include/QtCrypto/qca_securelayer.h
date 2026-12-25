@@ -263,7 +263,8 @@ public:
 };
 
 /** Optional TLS operations, queried independently for each provider and mode. */
-enum class TLSFeature {
+enum class TLSFeature
+{
     ClientALPN,
     ProtocolRange,
     NamedGroups,
@@ -273,7 +274,10 @@ enum class TLSFeature {
     PeerSignatureAlgorithm,
     ServerNameIndication,
     Compression,
-    SRTP
+    SRTP,
+    ServerALPN,
+    ClientOCSP,
+    ServerOCSP
 };
 
 /**
@@ -655,6 +659,45 @@ foreach(const CertificateInfoOrdered &info, tls->issuerList())
        Settings survive successive connections until reset().
     */
     bool setApplicationProtocols(const QList<QByteArray> &protocols);
+
+    enum class AlpnPolicy
+    {
+        Optional,
+        Required
+    };
+    /** Select the first server preference offered by the client. Required
+        rejects missing ALPN and disjoint lists. An empty optional list clears
+        selection. Settings apply to future server connections until reset(). */
+    bool setServerApplicationProtocols(const QList<QByteArray> &protocols, AlpnPolicy policy = AlpnPolicy::Optional);
+
+    enum class OcspPolicy
+    {
+        Disabled,
+        IfPresent,
+        Required
+    };
+    enum class OcspStatus
+    {
+        NotChecked,
+        Missing,
+        Invalid,
+        Stale,
+        Unknown,
+        Revoked,
+        Good
+    };
+    /** Request a stapled leaf response without network lookups. IfPresent
+        accepts absence only. Both enabled policies reject any supplied
+        response that is not verified good and skip session resumption.
+        Applications must still check the peer identity. */
+    bool setOcspPolicy(OcspPolicy policy);
+    /** Server response for the configured certificate, in DER. Empty disables
+        stapling. The caller is responsible for obtaining and refreshing it. */
+    bool setOcspResponse(const QByteArray &der);
+    /** Outcome for this connection, including failed OCSP checks. */
+    OcspStatus ocspStatus() const;
+    /** Untrusted DER from the peer, empty when absent. */
+    QByteArray peerOcspResponse() const;
 
     /** Selected ALPN protocol after a successful handshake, or empty. */
     QByteArray negotiatedApplicationProtocol() const;
