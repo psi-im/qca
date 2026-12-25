@@ -77,7 +77,8 @@ enum CertificateInfoTypeKnown
     URI,                   ///< Uniform Resource Identifier, id = "GeneralName.uniformResourceIdentifier"
     DNS,                   ///< DNS name, id = "GeneralName.dNSName"
     IPAddress,             ///< IP address, id = "GeneralName.iPAddress"
-    XMPP                   ///< XMPP address (see http://www.ietf.org/rfc/rfc3920.txt), id = "1.3.6.1.5.5.7.8.5"
+    XMPP,                  ///< XMPP address (see http://www.ietf.org/rfc/rfc3920.txt), id = "1.3.6.1.5.5.7.8.5"
+    SRVName                ///< RFC 4985 id-on-dnsSRV, id = "1.3.6.1.5.5.7.8.7"
 };
 
 /**
@@ -1170,6 +1171,14 @@ CertificateInfoOrdered info = cert.subjectInfoOrdered();
        \param host the name of the host to compare to
     */
     bool matchesHostName(const QString &host) const;
+
+    /**
+       Match a reference host against DNS-ID or IP-ID, and optionally SRV-ID
+       for a service label such as "_imap". Only subjectAltName entries are
+       considered. The caller must separately verify the chain. SRV-ID
+       requires a provider that exposes SRVName (RFC 4985).
+    */
+    bool matchesServiceIdentity(const QString &host, const QString &service = QString()) const;
 
     /**
        Test for equality of two certificates

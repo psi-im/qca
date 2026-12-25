@@ -23,6 +23,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
 #include <QtCrypto>
@@ -32,6 +33,9 @@
 #endif
 
 #include <memory>
+#ifdef QCA_TEST_OPENSSL_PEER
+#include <openssl/ssl.h>
+#endif
 
 class TLSUnitTest : public QObject
 {
@@ -41,6 +45,12 @@ private Q_SLOTS:
     void initTestCase();
     void cleanupTestCase();
     void testCipherList();
+    void clientAlpn();
+    void features();
+#ifdef QCA_TEST_OPENSSL_PEER
+    void nativePeer_data();
+    void nativePeer();
+#endif
     void resetPendingStart_data();
     void resetPendingStart();
     void resetPendingUpdate_data();
@@ -70,6 +80,189 @@ void TLSUnitTest::initTestCase()
 void TLSUnitTest::cleanupTestCase()
 {
     delete m_init;
+}
+
+void TLSUnitTest::features()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("tls", provider))
+        QSKIP("No OpenSSL provider");
+    QCA::TLS client(nullptr, provider);
+    using Feature = QCA::TLSFeature;
+    QVERIFY(client.supportsFeature(Feature::ProtocolRange));
+    QVERIFY(client.supportsFeature(Feature::KeyingMaterialExporter));
+    QVERIFY(!client.supportsFeature(Feature::SRTP));
+    QCOMPARE(client.canSetHostName(), client.supportsFeature(Feature::ServerNameIndication));
+    QCOMPARE(client.canCompress(), client.supportsFeature(Feature::Compression));
+    QVERIFY(client.supportedVersions().contains(QCA::TLS::TLS_v1_2));
+    QVERIFY(client.setProtocolRange(QCA::TLS::TLS_v1_2, QCA::TLS::TLS_v1_2));
+    QVERIFY(!client.setProtocolRange(QCA::TLS::TLS_v1_3, QCA::TLS::TLS_v1_2));
+    QVERIFY(!client.setProtocolRange(QCA::TLS::DTLS_v1_2, QCA::TLS::DTLS_v1_2));
+    QVERIFY(!client.setGroups({QStringLiteral("not-a-group")}));
+    QVERIFY(!client.setGroups({QStringLiteral("X25519:P-256")}));
+    QVERIFY(!client.setGroups({QStringLiteral("X25519"), QStringLiteral("X25519")}));
+    if (client.supportsFeature(Feature::NamedGroups)) {
+        QVERIFY(!client.supportedGroups().isEmpty());
+        QVERIFY(client.setGroups({client.supportedGroups().first()}));
+        QVERIFY(client.setGroups({}));
+    }
+    QVERIFY(client.exportKeyingMaterial("EXPORTER-test", {}, 32).isEmpty());
+    QVERIFY(client.session().isNull());
+    QVERIFY(!client.sessionResumed());
+    QVERIFY(client.negotiatedGroup().isEmpty());
+    if (QCA::isSupported("dtls", provider)) {
+        QCA::TLS datagram(QCA::TLS::Datagram, nullptr, provider);
+        QVERIFY(!datagram.supportsFeature(Feature::ClientALPN));
+        QVERIFY(!datagram.supportsFeature(Feature::SessionResumption));
+        QVERIFY(!datagram.setProtocolRange(QCA::TLS::TLS_v1_2, QCA::TLS::TLS_v1_2));
+        QVERIFY(datagram.setProtocolRange(QCA::TLS::DTLS_v1_2, QCA::TLS::DTLS_v1_2));
+    }
+}
+
+#ifdef QCA_TEST_OPENSSL_PEER
+void TLSUnitTest::nativePeer_data()
+{
+    QTest::addColumn<int>("version");
+    QTest::addColumn<QString>("group");
+    QTest::newRow("TLS1.2") << int(QCA::TLS::TLS_v1_2) << QString();
+    QTest::newRow("TLS1.3") << int(QCA::TLS::TLS_v1_3) << QStringLiteral("X25519");
+    QTest::newRow("hybrid") << int(QCA::TLS::TLS_v1_3) << QStringLiteral("X25519MLKEM768");
+}
+
+void TLSUnitTest::nativePeer()
+{
+    QFETCH(int, version);
+    QFETCH(QString, group);
+    const auto protocol = static_cast<QCA::TLS::Version>(version);
+    const QString provider = QStringLiteral("qca-ossl");
+    const QString host = QStringLiteral("default.sni.qca.test");
+    QCA::CertificateCollection trust;
+    const auto root = QCA::Certificate::fromPEMFile(QStringLiteral("tls-certs/root.crt"), nullptr, provider);
+    QVERIFY(!root.isNull());
+    trust.addCertificate(root);
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_server_method()), SSL_CTX_free);
+    QVERIFY(ctx);
+    QVERIFY(SSL_CTX_use_certificate_file(ctx.get(), "tls-certs/default.crt", SSL_FILETYPE_PEM) == 1);
+    QVERIFY(SSL_CTX_use_PrivateKey_file(ctx.get(), "tls-certs/default.key", SSL_FILETYPE_PEM) == 1);
+    QCA::TLSSession token;
+    // A single server context keeps the ticket keys. Each pass creates a fresh client.
+    enum Pass { Initial, WrongHost, NoTrust, DifferentAlpn, Resume };
+    for (int pass = Initial; pass <= Resume; ++pass) {
+        QCA::TLS client(nullptr, provider);
+        if (!client.supportedVersions().contains(protocol))
+            QSKIP("Protocol unavailable");
+        if (!group.isEmpty() && !client.supportedGroups().contains(group, Qt::CaseInsensitive))
+            QSKIP("Group unavailable");
+        QVERIFY(client.setProtocolRange(protocol, protocol));
+        if (!group.isEmpty())
+            QVERIFY(client.setGroups({group}));
+        if (pass != NoTrust)
+            client.setTrustedCertificates(trust);
+        const bool tickets = client.supportsFeature(QCA::TLSFeature::SessionResumption);
+#if defined(QCA_TEST_SESSION_API) && defined(LIBRESSL_VERSION_NUMBER)
+        // Keep checking actual resumption under TLS 1.2, even though
+        // LibreSSL's SSL_SESSION_is_resumable() always returns zero.
+        QCOMPARE(tickets, protocol == QCA::TLS::TLS_v1_2);
+#elif defined(QCA_TEST_SESSION_API)
+        QVERIFY(tickets);
+#endif
+        if (pass == DifferentAlpn && !client.setApplicationProtocols({QByteArrayLiteral("other")}))
+            continue;
+        if (pass != Initial)
+            client.setSession(token);
+        QSignalSpy received(&client, &QCA::TLS::sessionTicketReceived);
+        std::unique_ptr<SSL, decltype(&SSL_free)> peer(SSL_new(ctx.get()), SSL_free);
+        QVERIFY(peer);
+        SSL_set_bio(peer.get(), BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        SSL_set_accept_state(peer.get());
+        client.startClient(pass == WrongHost ? QStringLiteral("other.test") : host);
+        QVERIFY(!client.setProtocolRange(protocol, protocol));
+        QVERIFY(!client.setGroups({}));
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 5000) {
+            QCoreApplication::processEvents();
+            const auto outgoing = client.readOutgoing();
+            if (!outgoing.isEmpty()) {
+                QCOMPARE(BIO_write(SSL_get_rbio(peer.get()), outgoing.constData(), int(outgoing.size())),
+                         int(outgoing.size()));
+                const int result = SSL_do_handshake(peer.get());
+                QVERIFY(result == 1 || SSL_get_error(peer.get(), result) == SSL_ERROR_WANT_READ);
+            }
+            char buffer[16384];
+            const int size = BIO_read(SSL_get_wbio(peer.get()), buffer, sizeof(buffer));
+            if (size > 0)
+                client.writeIncoming(QByteArray(buffer, size));
+            if (client.isHandshaken() && SSL_is_init_finished(peer.get())
+                && (pass != Initial || !tickets || !received.isEmpty()))
+                break;
+            QTest::qWait(1);
+        }
+        QVERIFY(client.isHandshaken());
+        QVERIFY(SSL_is_init_finished(peer.get()));
+        QCOMPARE(client.version(), protocol);
+        QCOMPARE(client.sessionResumed(), pass == Resume && tickets);
+        QCOMPARE(SSL_session_reused(peer.get()) == 1, client.sessionResumed());
+        QCOMPARE(client.peerIdentityResult(), pass == WrongHost ? QCA::TLS::HostMismatch
+            : pass == NoTrust ? QCA::TLS::InvalidCertificate : QCA::TLS::Valid);
+        if (pass == Initial && tickets) {
+            QVERIFY(!received.isEmpty());
+            token = client.session();
+            QVERIFY(!token.isNull());
+        }
+        if (pass == NoTrust) {
+            QVERIFY(client.session().isNull());
+            QVERIFY(received.isEmpty());
+        }
+        if (pass == WrongHost || pass == NoTrust)
+            continue;
+        if (pass == Initial && !group.isEmpty() && client.supportsFeature(QCA::TLSFeature::NegotiatedGroup))
+            QCOMPARE(client.negotiatedGroup().toUpper(), group.toUpper());
+        if (pass == Initial && client.supportsFeature(QCA::TLSFeature::PeerSignatureAlgorithm))
+            QVERIFY(!client.peerSignatureAlgorithm().isEmpty());
+
+        const QByteArray label("EXPORTER-unit-test");
+        for (const auto &context : {QByteArray(), QByteArray(""), QByteArray("abc")}) {
+            QCA::SecureArray expected(32);
+            QVERIFY(SSL_export_keying_material(peer.get(), reinterpret_cast<unsigned char *>(expected.data()), 32,
+                    label.constData(), label.size(), reinterpret_cast<const unsigned char *>(context.constData()),
+                    context.size(), !context.isNull()) == 1);
+            QVERIFY(client.exportKeyingMaterial(label, context, 32) == expected);
+        }
+        QVERIFY(client.exportKeyingMaterial("EXPORTER-Channel-Binding", {}, 32).isEmpty());
+        QVERIFY(client.exportKeyingMaterial("master secret", {}, 32).isEmpty());
+        QVERIFY(client.exportKeyingMaterial(label, {}, 4097).isEmpty());
+        client.reset();
+        QVERIFY(client.session().isNull());
+        QVERIFY(!client.sessionResumed());
+        QVERIFY(client.negotiatedGroup().isEmpty());
+    }
+}
+#endif
+
+void TLSUnitTest::clientAlpn()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("tls", provider))
+        QSKIP("No OpenSSL provider");
+    QCA::TLS tls(nullptr, provider);
+    if (!tls.setApplicationProtocols({QByteArrayLiteral("imap")}))
+        QSKIP("No client ALPN support");
+    QVERIFY(!tls.setApplicationProtocols({QByteArray()}));
+    QVERIFY(!tls.setApplicationProtocols({QByteArray(256, 'a')}));
+    QList<QByteArray> oversized;
+    for (int i = 0; i < 256; ++i)
+        oversized.append(QByteArray(255, 'a'));
+    QVERIFY(!tls.setApplicationProtocols(oversized));
+    const auto extension = QByteArray::fromHex("00100007000504696d6170");
+    tls.startClient(QStringLiteral("example.test"));
+    QTRY_VERIFY(tls.bytesOutgoingAvailable() > 0);
+    QVERIFY(tls.readOutgoing().contains(extension));
+    QVERIFY(tls.negotiatedApplicationProtocol().isEmpty());
+    tls.reset();
+    tls.startClient(QStringLiteral("example.test"));
+    QTRY_VERIFY(tls.bytesOutgoingAvailable() > 0);
+    QVERIFY(!tls.readOutgoing().contains(extension));
 }
 
 void TLSUnitTest::resetPendingStart_data()

@@ -9,6 +9,7 @@
 QCA3 retains QCA2's provider-based Qt/C++ API for cryptographic primitives, keys, certificates, secure memory, TLS, SASL and other security services. The following are extensions and improvements over the upstream QCA 2.x line:
 
 - **Secure peer-to-peer transport.** Working DTLS in the OpenSSL and Windows Schannel providers, including datagram boundaries and MTU handling, plus DTLS-SRTP (RFC 5764) profile negotiation and key export. These extensions provide the cryptographic transport foundation for WebRTC-style audio/video calls and SCTP data channels, including P2P file transfer.
+- **TLS service identity and protocol selection.** `Certificate::matchesServiceIdentity()` checks DNS, IP and optional service names in subjectAltName separately from chain validation. OpenSSL and WinCrypto expose RFC 4985 SRV names. On supported OpenSSL and Schannel builds, stream clients can call `TLS::setApplicationProtocols()` before connecting and read `negotiatedApplicationProtocol()` after the handshake. Check the setter's return value if ALPN is required. Providers without ALPN support return false. Rebuild TLS provider plugins with the updated `TLSContext` header.
 - **Modern authentication.** TLS channel binding (including TLS 1.3 exporter binding where supported) and SCRAM-SHA-1/256/384/512 with their channel-binding (+PLUS) variants through Cyrus SASL.
 - **Native Windows cryptography without OpenSSL.** The legacy CryptoAPI-based WinCrypto provider has been rewritten around CNG, Crypt32 and Schannel. It now supports a much wider range of operations, including AES-GCM, RSA, DSA, certificate validation, stream TLS and DTLS. Native-only builds can use Cyrus SASL without linking OpenSSL.
 - **Expanded cryptographic API.** SHA-3 and BLAKE2b hashing, Ed25519 key generation, signing, verification and PEM/DER key I/O in the OpenSSL provider. Qt 6 also gains a QByteArrayView hash-input overload.
@@ -19,6 +20,44 @@ QCA3 retains QCA2's provider-based Qt/C++ API for cryptographic primitives, keys
 QCA3 also provides provider-independent Argon2id password-based key derivation, including a portable fallback; native finite-field DH in the Windows provider; and Linux ASan/LSan/UBSan and TSan test coverage. See the [changelog](CHANGELOG.md) for release-specific changes.
 
 DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP are outside QCA's scope. The available operations depend on the provider, platform and version. Applications should query QCA capabilities at runtime and handle unsupported operations explicitly. See the [Windows provider audit](docs/wincrypto-audit.md) and [native DH limitations](plugins/qca-wincrypto/DH.md).
+
+## TLS provider capabilities
+
+Query `TLS::supportsFeature(TLSFeature::…)` on the actual stream or datagram object.
+Check configuration results before connecting. Changes to the provider ABI require
+rebuilding TLS plugins together with QCA.
+
+| Operation | OpenSSL provider | Windows Schannel |
+| --- | --- | --- |
+| Explicit protocol range | TLS 1.2–1.3 where available, DTLS 1.2 | TLS 1.2–1.3 subject to system policy, DTLS 1.2 |
+| Stream group selection | Native groups, including hybrid groups when available | System policy |
+| Negotiated group and peer handshake signature | Reported separately when supported by the SDK | Unavailable |
+| Explicit client session tickets | Stream TLS on builds with session duplication and resumability checks | OS-managed caching only |
+| Keying material exporter | TLS and DTLS | Native keying material attributes where available |
+
+An empty group policy preserves backend defaults. The group list identifies
+implemented names, subject to protocol and security policy. Older backends
+expose a probed subset. A hybrid key exchange says nothing about the certificate
+signature. Missing handshake metadata is returned as an empty string.
+
+Set the protocol range before querying session resumption support. LibreSSL
+4.4.1 supports explicit reuse only with a TLS 1.2-only policy. Its TLS 1.3
+client always starts a fresh session. Leave the default range unchanged to
+keep TLS 1.3 available.
+
+For stream resumption, listen for `sessionTicketReceived()` even after the
+handshake. Keep only the latest opaque `session()` per authenticated service
+and account. Pass it to `setSession()` before reconnecting. The OpenSSL
+provider checks the service name, ALPN offer, configured groups and certificate
+chain against the current trust store. Client-certificate connections use a
+full handshake. Check `sessionResumed()` and authenticate the peer on every
+connection. No early data or persistent ticket storage is enabled.
+
+Use `exportKeyingMaterial()` after authenticating the peer with a distinct
+application label beginning with `EXPORTER-` and an output size of 1–4096 bytes.
+Use `channelBinding()` and `srtpKeyingMaterial()` for those specific protocols.
+A null context omits the TLS 1.2 context. Schannel cannot represent a distinct
+explicitly empty TLS 1.2 context and returns an empty result for that request.
 
 ## Platforms — one Qt crypto API, from desktop to mobile
 

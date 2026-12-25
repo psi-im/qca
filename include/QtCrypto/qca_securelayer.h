@@ -262,6 +262,20 @@ public:
     bool isNull() const;
 };
 
+/** Optional TLS operations, queried independently for each provider and mode. */
+enum class TLSFeature {
+    ClientALPN,
+    ProtocolRange,
+    NamedGroups,
+    NegotiatedGroup,
+    SessionResumption,
+    KeyingMaterialExporter,
+    PeerSignatureAlgorithm,
+    ServerNameIndication,
+    Compression,
+    SRTP
+};
+
 /**
    \class TLS qca_securelayer.h QtCrypto
 
@@ -275,14 +289,7 @@ public:
    clients. Note that is is possible to use %TLS to
    authenticate both client and server.
 
-   %TLS is a IETF standard (<a
-   href="http://www.ietf.org/rfc/rfc2712.txt">RFC2712</a> for
-   TLS version 1.0, and <a
-   href="http://www.ietf.org/rfc/rfc4346.txt">RFC4346</a> for
-   TLS version 1.1) based on earlier Netscape work on Secure
-   Socket Layer (SSL version 2 and SSL version 3). New
-   applications should use at least TLS 1.0, and SSL version 2
-   should be avoided due to known security problems.
+   Prefer TLS 1.3 and require at least TLS 1.2 for new stream applications.
 
    \ingroup UserAPI
    \note If no provider context can be created, starting the protocol reports
@@ -594,7 +601,9 @@ foreach(const CertificateInfoOrdered &info, tls->issuerList())
     void setIssuerList(const QList<CertificateInfoOrdered> &issuers);
 
     /**
-       Resume a %TLS session using the given session object
+       Offer this session once on the next compatible client connection.
+       Only reuse tokens for the same service and after accepting its identity.
+       A provider may fall back to a full handshake.
 
        \param session the session state to use for resumption.
     */
@@ -614,6 +623,41 @@ foreach(const CertificateInfoOrdered &info, tls->issuerList())
        \return true if the link can specify a hostname
     */
     bool canSetHostName() const;
+
+    /** Capability discovery for this provider and transport. */
+    bool supportsFeature(TLSFeature feature) const;
+    /** Versions available for explicit range selection. */
+    QList<Version> supportedVersions() const;
+    /** Configure before start. Invalid or unsupported settings leave the old policy intact. */
+    bool setProtocolRange(Version minimum, Version maximum);
+    /** Configurable groups. An empty list indicates no group selection support. */
+    QStringList supportedGroups() const;
+    /** Set the preference order before start. An empty list restores provider defaults. */
+    bool setGroups(const QStringList &groups);
+    /** Negotiated key exchange group or an empty string when unavailable. */
+    QString negotiatedGroup() const;
+    /** Provider description of the peer handshake signature, if available. */
+    QString peerSignatureAlgorithm() const;
+    /** True only when the peer accepted resumption. */
+    bool sessionResumed() const;
+    /**
+       RFC 5705 / RFC 8446 exporter for application protocols. Use a distinct
+       printable EXPORTER- label. A null context omits the TLS 1.2 context,
+       a non-null empty context supplies a zero length. Returns an empty
+       array on failure. Authenticate the peer before using the result.
+    */
+    SecureArray exportKeyingMaterial(const QByteArray &label, const QByteArray &context, int length) const;
+
+    /**
+       Configure a preference-ordered RFC 7301 offer before startClient().
+       Empty lists clear the offer. Invalid lists and unsupported providers
+       return false without changing the previous setting. Stream TLS only.
+       Settings survive successive connections until reset().
+    */
+    bool setApplicationProtocols(const QList<QByteArray> &protocols);
+
+    /** Selected ALPN protocol after a successful handshake, or empty. */
+    QByteArray negotiatedApplicationProtocol() const;
 
     /**
        Returns true if compression is enabled
@@ -952,6 +996,10 @@ Q_SIGNALS:
        \sa isHandshaken
     */
     void handshaken();
+
+    /** A new resumable client session is available via session(). This may
+        occur after handshaken(), including when no application data arrives. */
+    void sessionTicketReceived();
 
 protected:
     /**
