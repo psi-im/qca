@@ -73,6 +73,19 @@ runs:
             grep -F "PASS   : SaslChannelBindingUnitTest::completeClient(wingss-$row)" sasl-tests.log
           fi
         done
+    - name: Exchange certificates between OpenSSL and WinCrypto
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        cmake --build build --config Release --target certunittest wincryptotlsunittest
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $env:QCA_PLUGIN_PATH = "$pwd/build/lib/qca3-qt6"
+        $env:PATH = "$env:QT_ROOT_DIR/bin;$pwd/build/lib/Release;$pwd/sdk/bin;$env:PATH"
+        Copy-Item "$env:QCA_PLUGIN_PATH/crypto/Release/qca-ossl.dll" "$env:QCA_PLUGIN_PATH/crypto/"
+        & ./build/bin/Release/certunittest.exe generatedSignatures
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & ./build/bin/Release/wincryptotlsunittest.exe nativeIdentities
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     - name: Install and relocate SDK
       shell: bash
       run: |

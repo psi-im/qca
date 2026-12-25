@@ -78,7 +78,8 @@ enum CertificateInfoTypeKnown
     DNS,                   ///< DNS name, id = "GeneralName.dNSName"
     IPAddress,             ///< IP address, id = "GeneralName.iPAddress"
     XMPP,                  ///< XMPP address (see http://www.ietf.org/rfc/rfc3920.txt), id = "1.3.6.1.5.5.7.8.5"
-    SRVName                ///< RFC 4985 id-on-dnsSRV, id = "1.3.6.1.5.5.7.8.7"
+    SRVName,               ///< RFC 4985 id-on-dnsSRV, id = "1.3.6.1.5.5.7.8.7"
+    SmtpUTF8Mailbox        ///< RFC 9598 id-on-SmtpUTF8Mailbox, id = "1.3.6.1.5.5.7.8.9"
 };
 
 /**
@@ -599,6 +600,19 @@ typedef QList<ConstraintType> Constraints;
 */
 QCA_EXPORT QStringList makeFriendlyNames(const QList<Certificate> &list);
 
+/** One RFC 5280 otherName. The dotted numeric OID identifies the type.
+    valueDer is the complete inner ASN.1 value including tag and length,
+    without the enclosing explicit [0] wrapper. */
+struct CertificateOtherName
+{
+    QString    oid;
+    QByteArray valueDer;
+    bool       operator==(const CertificateOtherName &other) const
+    {
+        return oid == other.oid && valueDer == other.valueDer;
+    }
+};
+
 /**
    \class CertificateOptions qca_cert.h QtCrypto
 
@@ -632,6 +646,12 @@ public:
        \param from the Certificate Options to copy into this object
     */
     CertificateOptions &operator=(const CertificateOptions &from);
+
+    /** Append these raw names after the textual SANs in info(). Do not
+        duplicate XMPP, SRVName or SmtpUTF8Mailbox entries in both lists.
+        Creation fails on providers without raw otherName support. */
+    void                        setOtherNames(const QList<CertificateOtherName> &names);
+    QList<CertificateOtherName> otherNames() const;
 
     /**
        test the format type for this certificate
@@ -932,6 +952,13 @@ foreach( QString dns, info.values(QCA::DNS) )
        \endcode
     */
     CertificateInfo subjectInfo() const;
+
+    /** All subject otherNames in encoded order, including repeated OIDs.
+        qca-ossl also projects XMPP, SRVName and SmtpUTF8Mailbox into subjectInfo(). */
+    QList<CertificateOtherName> subjectOtherNames() const;
+    /** Complete subjectAltName GeneralNames DER, including forms without a
+        textual projection. Empty if absent or unavailable from this provider. */
+    QByteArray subjectAltNameDer() const;
 
     /**
        Properties of the subject of the certificate, as
@@ -1419,6 +1446,13 @@ public:
        in the subject information.
     */
     CertificateInfo subjectInfo() const;
+
+    /** All subject otherNames in encoded order, including repeated OIDs.
+        qca-ossl also projects XMPP, SRVName and SmtpUTF8Mailbox into subjectInfo(). */
+    QList<CertificateOtherName> subjectOtherNames() const;
+    /** Complete subjectAltName GeneralNames DER, including forms without a
+        textual projection. Empty if absent or unavailable from this provider. */
+    QByteArray subjectAltNameDer() const;
 
     /**
        Information on the subject of the certificate being requested, as
@@ -2147,6 +2181,13 @@ public:
        valid
     */
     Certificate signRequest(const CertificateRequest &req, const QDateTime &notValidAfter) const;
+
+    /** Replace all requested otherNames with a CA-approved list. Other
+        requested fields follow signRequest() and still require caller review.
+        An empty list explicitly excludes even XMPP and SRVName. */
+    Certificate signRequestWithOtherNames(const CertificateRequest          &req,
+                                          const QDateTime                   &notValidAfter,
+                                          const QList<CertificateOtherName> &approved) const;
 
     /**
        Create a new Certificate

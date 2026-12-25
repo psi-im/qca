@@ -482,6 +482,8 @@ private:
                                                          ConstraintType::ExtendedKeyUsage);
         }
         if (auto *ext = CertFindExtension(szOID_SUBJECT_ALT_NAME2, info.cExtension, info.rgExtension)) {
+            _props.subjectAltNameDer =
+                QByteArray(reinterpret_cast<const char *>(ext->Value.pbData), int(ext->Value.cbData));
             Decoded<CERT_ALT_NAME_INFO> names(X509_ALTERNATE_NAME, ext->Value);
             if (names.value)
                 for (DWORD i = 0; i < names.value->cAltEntry; ++i) {
@@ -514,14 +516,21 @@ private:
                     case CERT_ALT_NAME_OTHER_NAME:
                         if (name.pOtherName && name.pOtherName->pszObjId) {
                             const auto *oid = name.pOtherName->pszObjId;
+                            const auto &raw = name.pOtherName->Value;
+                            _props.subjectOtherNames.append(CertificateOtherName {
+                                QString::fromLatin1(oid),
+                                QByteArray(reinterpret_cast<const char *>(raw.pbData), int(raw.cbData))});
+                            const bool mailbox = std::strcmp(oid, "1.3.6.1.5.5.7.8.9") == 0;
                             const bool srv = std::strcmp(oid, "1.3.6.1.5.5.7.8.7") == 0;
-                            if (!srv && std::strcmp(oid, "1.3.6.1.5.5.7.8.5") != 0)
+                            if (!srv && !mailbox && std::strcmp(oid, "1.3.6.1.5.5.7.8.5") != 0)
                                 break;
                             Decoded<CERT_NAME_VALUE> value(X509_UNICODE_ANY_STRING, name.pOtherName->Value);
                             if (value.value && value.value->dwValueType == (srv ? CERT_RDN_IA5_STRING : CERT_RDN_UTF8_STRING)) {
                                 const auto &data = value.value->Value;
                                 _props.subject += CertificateInfoPair(
-                                    srv ? SRVName : XMPP,
+                                    srv           ? SRVName
+                                        : mailbox ? SmtpUTF8Mailbox
+                                                  : XMPP,
                                     QString::fromWCharArray(reinterpret_cast<const wchar_t *>(data.pbData),
                                                             int(data.cbData / sizeof(wchar_t))));
                             }

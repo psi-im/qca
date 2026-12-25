@@ -153,6 +153,7 @@ static CertificateInfoOrdered mapToOrdered(const CertificateInfo &info)
     moveMapValues(&in, &out, IPAddress);
     moveMapValues(&in, &out, XMPP);
     moveMapValues(&in, &out, SRVName);
+    moveMapValues(&in, &out, SmtpUTF8Mailbox);
 
     // get remaining types
     const QList<CertificateInfoType> typesLeft = in.keys();
@@ -190,6 +191,7 @@ static const char IncorporationCountry_id[]  = "1.3.6.1.4.1.311.60.2.1.3";
 static const char URI_id[]                   = "GeneralName.uniformResourceIdentifier";
 static const char DNS_id[]                   = "GeneralName.dNSName";
 static const char IPAddress_id[]             = "GeneralName.iPAddress";
+static const char SmtpUTF8Mailbox_id[]       = "1.3.6.1.5.5.7.8.9";
 static const char SRVName_id[]               = "1.3.6.1.5.5.7.8.7";
 static const char XMPP_id[]                  = "1.3.6.1.5.5.7.8.5";
 
@@ -258,6 +260,9 @@ static QString knownToId(CertificateInfoTypeKnown k)
     case IPAddress:
         out = IPAddress_id;
         break;
+    case SmtpUTF8Mailbox:
+        out = SmtpUTF8Mailbox_id;
+        break;
     case SRVName:
         out = SRVName_id;
         break;
@@ -301,6 +306,8 @@ static int idToKnown(const QString &id)
         return DNS;
     else if (id == QLatin1String(IPAddress_id))
         return IPAddress;
+    else if (id == QLatin1String(SmtpUTF8Mailbox_id))
+        return SmtpUTF8Mailbox;
     else if (id == QLatin1String(SRVName_id))
         return SRVName;
     else if (id == QLatin1String(XMPP_id))
@@ -1065,6 +1072,7 @@ class CertificateOptions::Private
 {
 public:
     CertificateRequestFormat format;
+    QList<CertificateOtherName> otherNames;
 
     QString                challenge;
     CertificateInfoOrdered info;
@@ -1104,6 +1112,16 @@ CertificateOptions &CertificateOptions::operator=(const CertificateOptions &from
 {
     *d = *from.d;
     return *this;
+}
+
+void CertificateOptions::setOtherNames(const QList<CertificateOtherName> &names)
+{
+    d->otherNames = names;
+}
+
+QList<CertificateOtherName> CertificateOptions::otherNames() const
+{
+    return d->otherNames;
 }
 
 CertificateRequestFormat CertificateOptions::format() const
@@ -1499,7 +1517,9 @@ Certificate::Certificate(const CertificateOptions &opts, const PrivateKey &key, 
     : d(new Private)
 {
     CertContext *c = static_cast<CertContext *>(getContext(QStringLiteral("cert"), provider));
-    if (c && !key.isNull() && c->createSelfSigned(opts, *(static_cast<const PKeyContext *>(key.context()))))
+    if (c && !key.isNull() &&
+        (c->supportsOtherNames() || (opts.otherNames().isEmpty() && !opts.info().contains(SmtpUTF8Mailbox))) &&
+        c->createSelfSigned(opts, *(static_cast<const PKeyContext *>(key.context()))))
         change(c);
     else
         delete c;
@@ -1544,6 +1564,20 @@ QDateTime Certificate::notValidAfter() const
 CertificateInfo Certificate::subjectInfo() const
 {
     return d->subjectInfoMap;
+}
+
+QList<CertificateOtherName> Certificate::subjectOtherNames() const
+{
+    if (isNull())
+        return {};
+    return static_cast<const CertContext *>(context())->props()->subjectOtherNames;
+}
+
+QByteArray Certificate::subjectAltNameDer() const
+{
+    if (isNull())
+        return {};
+    return static_cast<const CertContext *>(context())->props()->subjectAltNameDer;
 }
 
 CertificateInfoOrdered Certificate::subjectInfoOrdered() const
@@ -2027,7 +2061,9 @@ CertificateRequest::CertificateRequest(const CertificateOptions &opts, const Pri
     : d(new Private)
 {
     CSRContext *c = static_cast<CSRContext *>(getContext(QStringLiteral("csr"), provider));
-    if (c && !key.isNull() && c->createRequest(opts, *(static_cast<const PKeyContext *>(key.context()))))
+    if (c && !key.isNull() &&
+        (c->supportsOtherNames() || (opts.otherNames().isEmpty() && !opts.info().contains(SmtpUTF8Mailbox))) &&
+        c->createRequest(opts, *(static_cast<const PKeyContext *>(key.context()))))
         change(c);
     else
         delete c;
@@ -2073,6 +2109,20 @@ CertificateRequestFormat CertificateRequest::format() const
 CertificateInfo CertificateRequest::subjectInfo() const
 {
     return d->subjectInfoMap;
+}
+
+QList<CertificateOtherName> CertificateRequest::subjectOtherNames() const
+{
+    if (isNull())
+        return {};
+    return static_cast<const CSRContext *>(context())->props()->subjectOtherNames;
+}
+
+QByteArray CertificateRequest::subjectAltNameDer() const
+{
+    if (isNull())
+        return {};
+    return static_cast<const CSRContext *>(context())->props()->subjectAltNameDer;
 }
 
 CertificateInfoOrdered CertificateRequest::subjectInfoOrdered() const
@@ -2781,6 +2831,20 @@ Certificate CertificateAuthority::signRequest(const CertificateRequest &req, con
     if (cc)
         c.change(cc);
     return c;
+}
+
+Certificate CertificateAuthority::signRequestWithOtherNames(const CertificateRequest          &req,
+                                                            const QDateTime                   &notValidAfter,
+                                                            const QList<CertificateOtherName> &approved) const
+{
+    Certificate result;
+    if (context() && !req.isNull()) {
+        auto *issued = static_cast<const CAContext *>(context())->signRequestWithOtherNames(
+            *static_cast<const CSRContext *>(req.context()), notValidAfter, approved);
+        if (issued)
+            result.change(issued);
+    }
+    return result;
 }
 
 CRL CertificateAuthority::createCRL(const QDateTime &nextUpdate) const

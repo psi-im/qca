@@ -32,6 +32,9 @@
 #include <QVarLengthArray>
 
 #include <openssl/err.h>
+#ifdef HAVE_OPENSSL_STAPLING
+#include <openssl/ocsp.h>
+#endif
 #include <openssl/srtp.h>
 
 #include <algorithm>
@@ -124,6 +127,15 @@ Provider::Context *BaseOsslTLSContext::clone() const
 bool BaseOsslTLSContext::supportsFeature(TLSFeature feature) const
 {
     switch (feature) {
+#ifdef HAVE_OPENSSL_SERVER_ALPN
+    case TLSFeature::ServerALPN:
+        return type() == QLatin1String("tls");
+#endif
+#ifdef HAVE_OPENSSL_STAPLING
+    case TLSFeature::ClientOCSP:
+    case TLSFeature::ServerOCSP:
+        return type() == QLatin1String("tls");
+#endif
 #ifdef HAVE_OPENSSL_CLIENT_ALPN
     case TLSFeature::ClientALPN:
         return type() == QLatin1String("tls");
@@ -237,9 +249,141 @@ SecureArray BaseOsslTLSContext::exportKeyingMaterial(const QByteArray &label, co
     return result;
 }
 
+bool BaseOsslTLSContext::setServerAlpn(const QByteArray &list, TLS::AlpnPolicy policy)
+{
+    if (!serv || !supportsFeature(TLSFeature::ServerALPN))
+        return false;
+    serverAlpn = list;
+    alpnPolicy = policy;
+    return true;
+}
+
+#ifdef HAVE_OPENSSL_SERVER_ALPN
+int BaseOsslTLSContext::selectAlpn(SSL *,
+                                   const unsigned char **out,
+                                   unsigned char        *length,
+                                   const unsigned char  *in,
+                                   unsigned int          size,
+                                   void                 *arg)
+{
+    auto          *self     = static_cast<BaseOsslTLSContext *>(arg);
+    const auto    &list     = self->serverAlpn;
+    const auto    *data     = reinterpret_cast<const unsigned char *>(list.constData());
+    unsigned char *selected = nullptr;
+    if (SSL_select_next_proto(&selected, length, data, unsigned(list.size()), in, size) == OPENSSL_NPN_NEGOTIATED) {
+        *out = selected;
+        return SSL_TLSEXT_ERR_OK;
+    }
+    return self->alpnPolicy == TLS::AlpnPolicy::Required ? SSL_TLSEXT_ERR_ALERT_FATAL : SSL_TLSEXT_ERR_NOACK;
+}
+#endif
+
+bool BaseOsslTLSContext::setOcspPolicy(TLS::OcspPolicy policy)
+{
+    if (serv || !supportsFeature(TLSFeature::ClientOCSP))
+        return false;
+    ocspPolicy = policy;
+    return true;
+}
+
+bool BaseOsslTLSContext::setOcspResponse(const QByteArray &der)
+{
+    if (!serv || !supportsFeature(TLSFeature::ServerOCSP))
+        return false;
+    staple = der;
+    return true;
+}
+
+#ifdef HAVE_OPENSSL_STAPLING
+static TLS::OcspStatus verifyStaple(SSL *connection, const unsigned char *data, long size)
+{
+    using Status = TLS::OcspStatus;
+    auto *chain  = SSL_get0_verified_chain(connection);
+    if (!chain || sk_X509_num(chain) < 2 || SSL_get_verify_result(connection) != X509_V_OK)
+        return Status::Invalid;
+    auto                                                         *leaf   = sk_X509_value(chain, 0);
+    auto                                                         *issuer = sk_X509_value(chain, 1);
+    const auto                                                   *end    = data + size;
+    std::unique_ptr<OCSP_RESPONSE, decltype(&OCSP_RESPONSE_free)> response(d2i_OCSP_RESPONSE(nullptr, &data, size),
+                                                                           OCSP_RESPONSE_free);
+    if (!response || data != end || OCSP_response_status(response.get()) != OCSP_RESPONSE_STATUS_SUCCESSFUL)
+        return Status::Invalid;
+    std::unique_ptr<OCSP_BASICRESP, decltype(&OCSP_BASICRESP_free)> basic(OCSP_response_get1_basic(response.get()),
+                                                                          OCSP_BASICRESP_free);
+    auto *store = SSL_CTX_get_cert_store(SSL_get_SSL_CTX(connection));
+    if (!basic || OCSP_basic_verify(basic.get(), chain, store, 0) != 1)
+        return Status::Invalid;
+
+    // Bind both issuer hashes and the serial using the response's CertID digest.
+    OCSP_SINGLERESP *match = nullptr;
+    for (int i = 0; i < OCSP_resp_count(basic.get()); ++i) {
+        auto        *single    = OCSP_resp_get0(basic.get(), i);
+        const auto  *id        = OCSP_SINGLERESP_get0_id(single);
+        ASN1_OBJECT *algorithm = nullptr;
+        if (!id || !OCSP_id_get0_info(nullptr, &algorithm, nullptr, nullptr, const_cast<OCSP_CERTID *>(id)))
+            return Status::Invalid;
+        const auto *md = EVP_get_digestbyobj(algorithm);
+        if (!md)
+            return Status::Invalid;
+        std::unique_ptr<OCSP_CERTID, decltype(&OCSP_CERTID_free)> expected(OCSP_cert_to_id(md, leaf, issuer),
+                                                                           OCSP_CERTID_free);
+        if (!expected)
+            return Status::Invalid;
+        if (OCSP_id_cmp(expected.get(), const_cast<OCSP_CERTID *>(id)) == 0) {
+            if (match)
+                return Status::Invalid;
+            match = single;
+        }
+    }
+    if (!match)
+        return Status::Invalid;
+    ASN1_GENERALIZEDTIME *thisUpdate = nullptr, *nextUpdate = nullptr;
+    const int             status = OCSP_single_get0_status(match, nullptr, nullptr, &thisUpdate, &nextUpdate);
+    // Five minutes of clock skew. Bound responses without nextUpdate to seven days.
+    if (!thisUpdate || !OCSP_check_validity(thisUpdate, nextUpdate, 300, nextUpdate ? -1 : 604800))
+        return Status::Stale;
+    switch (status) {
+    case V_OCSP_CERTSTATUS_GOOD:
+        return Status::Good;
+    case V_OCSP_CERTSTATUS_REVOKED:
+        return Status::Revoked;
+    case V_OCSP_CERTSTATUS_UNKNOWN:
+        return Status::Unknown;
+    default:
+        return Status::Invalid;
+    }
+}
+
+int BaseOsslTLSContext::statusCallback(SSL *connection, void *arg)
+{
+    auto *self = static_cast<BaseOsslTLSContext *>(arg);
+    if (self->serv) {
+        const auto &der  = self->staple;
+        auto       *copy = static_cast<unsigned char *>(OPENSSL_memdup(der.constData(), der.size()));
+        if (!copy || SSL_set_tlsext_status_ocsp_resp(connection, copy, int(der.size())) != 1) {
+            OPENSSL_free(copy);
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+        return SSL_TLSEXT_ERR_OK;
+    }
+    const unsigned char *data = nullptr;
+    const long           size = SSL_get_tlsext_status_ocsp_resp(connection, &data);
+    if (!data || size <= 0) {
+        self->ocspResult = TLS::OcspStatus::Missing;
+        return self->ocspPolicy == TLS::OcspPolicy::IfPresent;
+    }
+    self->ocspResult = TLS::OcspStatus::Invalid;
+    if (size > 65531)
+        return 0;
+    self->peerStaple = QByteArray(reinterpret_cast<const char *>(data), int(size));
+    self->ocspResult = verifyStaple(connection, data, size);
+    return self->ocspResult == TLS::OcspStatus::Good;
+}
+#endif
+
 QByteArray BaseOsslTLSContext::selectedAlpn() const
 {
-#ifdef HAVE_OPENSSL_CLIENT_ALPN
+#if defined(HAVE_OPENSSL_CLIENT_ALPN) || defined(HAVE_OPENSSL_SERVER_ALPN)
     if (ssl && SSL_is_init_finished(ssl)) {
         const unsigned char *data = nullptr;
         unsigned int length = 0;
@@ -272,6 +416,8 @@ void BaseOsslTLSContext::setConstraints(const QStringList &cipherSuiteList)
 
 void BaseOsslTLSContext::setup(bool serverMode, const QString &hostName, bool compress)
 {
+    ocspResult = TLS::OcspStatus::NotChecked;
+    peerStaple.clear();
     serv           = serverMode;
     targetHostName = serverMode ? QString() : hostName;
     receivedHostName.clear();
@@ -597,6 +743,9 @@ int BaseOsslTLSContext::doConnect()
         ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
     }
+    // Never allow a resumed or callback-less handshake to bypass policy.
+    if (ocspPolicy != TLS::OcspPolicy::Disabled && ocspResult == TLS::OcspStatus::NotChecked)
+        return Bad;
     return Good;
 }
 
@@ -621,6 +770,8 @@ int BaseOsslTLSContext::doAccept()
         ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
     }
+    if (alpnPolicy == TLS::AlpnPolicy::Required && selectedAlpn().isEmpty())
+        return Bad;
     return Good;
 }
 
@@ -710,6 +861,10 @@ void BaseOsslTLSContext::reset()
 
     targetHostName.clear();
     alpnOffer.clear();
+    serverAlpn.clear();
+    staple.clear();
+    alpnPolicy     = TLS::AlpnPolicy::Optional;
+    ocspPolicy     = TLS::OcspPolicy::Disabled;
     minimumVersion = maximumVersion = 0;
     selectedGroups.clear();
     verifiedChain.clear();
@@ -808,6 +963,14 @@ int BaseOsslTLSContext::ssl_client_hello_callback(SSL *ssl, int *alert, void *us
 
 #ifdef HAVE_OPENSSL_CLIENT_HELLO_CB
     auto *tlsContext = static_cast<BaseOsslTLSContext *>(user_data);
+    if (tlsContext && tlsContext->alpnPolicy == TLS::AlpnPolicy::Required) {
+        const unsigned char *data   = nullptr;
+        size_t               length = 0;
+        if (!SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_application_layer_protocol_negotiation, &data, &length)) {
+            *alert = SSL_AD_NO_APPLICATION_PROTOCOL;
+            return SSL_CLIENT_HELLO_ERROR;
+        }
+    }
     return tlsContext && tlsContext->pauseForClientHello(ssl) ? SSL_CLIENT_HELLO_RETRY : SSL_CLIENT_HELLO_SUCCESS;
 #else
     Q_UNUSED(ssl);
@@ -1281,6 +1444,16 @@ bool BaseOsslTLSContext::init()
         });
     }
 #endif
+#ifdef HAVE_OPENSSL_SERVER_ALPN
+    if (serv && !serverAlpn.isEmpty())
+        SSL_CTX_set_alpn_select_cb(context, selectAlpn, this);
+#endif
+#ifdef HAVE_OPENSSL_STAPLING
+    if ((!staple.isEmpty() || ocspPolicy != TLS::OcspPolicy::Disabled) &&
+        (SSL_CTX_set_tlsext_status_cb(context, statusCallback) != 1 ||
+         SSL_CTX_set_tlsext_status_arg(context, this) != 1))
+        return false;
+#endif
     ssl = SSL_new(context);
     if (!ssl) {
         SSL_CTX_free(context);
@@ -1348,6 +1521,11 @@ bool BaseOsslTLSContext::init()
         return false;
     }
 
+#ifdef HAVE_OPENSSL_STAPLING
+    if (!serv && ocspPolicy != TLS::OcspPolicy::Disabled &&
+        SSL_set_tlsext_status_type(ssl, TLSEXT_STATUSTYPE_ocsp) != 1)
+        return false;
+#endif
     // request a certificate from the client, if in server mode
     if (serv)
         SSL_set_verify(ssl, SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE, ssl_verify_callback);

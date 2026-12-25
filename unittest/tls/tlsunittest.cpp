@@ -35,6 +35,9 @@
 #include <memory>
 #ifdef QCA_TEST_OPENSSL_PEER
 #include <openssl/ssl.h>
+#ifdef QCA_TEST_STAPLING
+#include <openssl/ocsp.h>
+#endif
 #endif
 
 class TLSUnitTest : public QObject
@@ -48,6 +51,10 @@ private Q_SLOTS:
     void clientAlpn();
     void features();
 #ifdef QCA_TEST_OPENSSL_PEER
+    void serverAlpn();
+#ifdef QCA_TEST_STAPLING
+    void stapling();
+#endif
     void nativePeer_data();
     void nativePeer();
 #endif
@@ -113,6 +120,10 @@ void TLSUnitTest::features()
     if (QCA::isSupported("dtls", provider)) {
         QCA::TLS datagram(QCA::TLS::Datagram, nullptr, provider);
         QVERIFY(!datagram.supportsFeature(Feature::ClientALPN));
+        QVERIFY(!datagram.supportsFeature(Feature::ServerALPN));
+        QVERIFY(!datagram.setServerApplicationProtocols({"imap"}));
+        QVERIFY(!datagram.setOcspPolicy(QCA::TLS::OcspPolicy::Required));
+        QVERIFY(!datagram.setOcspResponse("test"));
         QVERIFY(!datagram.supportsFeature(Feature::SessionResumption));
         QVERIFY(!datagram.setProtocolRange(QCA::TLS::TLS_v1_2, QCA::TLS::TLS_v1_2));
         QVERIFY(datagram.setProtocolRange(QCA::TLS::DTLS_v1_2, QCA::TLS::DTLS_v1_2));
@@ -236,6 +247,167 @@ void TLSUnitTest::nativePeer()
         QVERIFY(client.session().isNull());
         QVERIFY(!client.sessionResumed());
         QVERIFY(client.negotiatedGroup().isEmpty());
+    }
+}
+#endif
+
+#ifdef QCA_TEST_OPENSSL_PEER
+static bool exchange(QCA::TLS &client, QCA::TLS &server, const QString &host)
+{
+    QSignalSpy clientError(&client, &QCA::TLS::error);
+    QSignalSpy serverError(&server, &QCA::TLS::error);
+    server.startServer();
+    client.startClient(host);
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 5000 && clientError.isEmpty() && serverError.isEmpty()) {
+        QCoreApplication::processEvents();
+        if (client.bytesOutgoingAvailable())
+            server.writeIncoming(client.readOutgoing());
+        if (server.bytesOutgoingAvailable())
+            client.writeIncoming(server.readOutgoing());
+        if (client.isHandshaken() && server.isHandshaken())
+            return true;
+    }
+    return false;
+}
+
+void TLSUnitTest::serverAlpn()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    QCA::TLS      client(nullptr, provider), server(nullptr, provider);
+    using Policy = QCA::TLS::AlpnPolicy;
+    if (!server.supportsFeature(QCA::TLSFeature::ServerALPN))
+        QSKIP("No server ALPN");
+    const auto cert = QCA::Certificate::fromPEMFile(QStringLiteral("tls-certs/default.crt"), nullptr, provider);
+    const auto key  = QCA::PrivateKey::fromPEMFile(QStringLiteral("tls-certs/default.key"), {}, nullptr, provider);
+    QVERIFY(!key.isNull() && !cert.isNull());
+    for (auto policy : {Policy::Optional, Policy::Required}) {
+        for (int i = 0; i < 4; ++i) {
+            server.reset();
+            client.reset();
+            if (i != 3) {
+                QVERIFY(server.setServerApplicationProtocols({"h2", "http/1.1"}, policy));
+                QVERIFY(!server.setServerApplicationProtocols({QByteArray()}));
+                QVERIFY(!server.setServerApplicationProtocols({QByteArray(256, 'a')}));
+                QVERIFY(!server.setServerApplicationProtocols({}, Policy::Required));
+            }
+            server.setCertificate(QCA::CertificateChain(cert), key);
+            if (i != 1)
+                QVERIFY(client.setApplicationProtocols(i == 2 ? QList<QByteArray> {"imap"}
+                                                              : QList<QByteArray> {"http/1.1", "h2"}));
+            const bool ok = exchange(client, server, QStringLiteral("default.sni.qca.test"));
+            QCOMPARE(ok, policy == Policy::Optional || i == 0 || i == 3);
+            const QByteArray expected = i == 0 ? QByteArray("h2") : QByteArray();
+            QCOMPARE(client.negotiatedApplicationProtocol(), expected);
+            QCOMPARE(server.negotiatedApplicationProtocol(), expected);
+        }
+    }
+}
+#endif
+
+#ifdef QCA_TEST_STAPLING
+void TLSUnitTest::stapling()
+{
+    using Policy           = QCA::TLS::OcspPolicy;
+    using Status           = QCA::TLS::OcspStatus;
+    const QString provider = QStringLiteral("qca-ossl");
+    const QString host     = QStringLiteral("ocsp.example.test");
+    QCA::TLS      client(nullptr, provider), server(nullptr, provider);
+    QVERIFY(client.supportsFeature(QCA::TLSFeature::ClientOCSP));
+    QVERIFY(server.supportsFeature(QCA::TLSFeature::ServerOCSP));
+    const auto              now   = QDateTime::currentDateTimeUtc();
+    const auto              caKey = QCA::KeyGenerator().createRSA(2048, 65537, provider);
+    const auto              key   = QCA::KeyGenerator().createRSA(2048, 65537, provider);
+    QCA::CertificateOptions opts;
+    QCA::CertificateInfo    info;
+    info.insert(QCA::CommonName, QStringLiteral("Test authority"));
+    opts.setInfo(info);
+    opts.setAsCA();
+    opts.setSerialNumber(QCA::BigInteger(1));
+    opts.setValidityPeriod(now.addSecs(-600), now.addDays(1));
+    const QCA::Certificate ca(opts, caKey, provider);
+    QVERIFY(!ca.isNull());
+    QCA::CertificateCollection trust;
+    trust.addCertificate(ca);
+    info.replace(QCA::CommonName, host);
+    info.insert(QCA::DNS, host);
+    opts.setInfo(info);
+    opts.setAsUser();
+    const QCA::CertificateRequest request(opts, key, provider);
+    const auto cert = QCA::CertificateAuthority(ca, caKey, provider).signRequest(request, now.addSecs(3600));
+    QVERIFY(!cert.isNull());
+    auto decode = [](const QByteArray &der) {
+        auto *p = reinterpret_cast<const unsigned char *>(der.constData());
+        return std::unique_ptr<X509, decltype(&X509_free)>(d2i_X509(nullptr, &p, der.size()), X509_free);
+    };
+    auto                                                issuer = decode(ca.toDER());
+    auto                                                leaf   = decode(cert.toDER());
+    const auto                                          secret = caKey.toDER();
+    auto                                               *p = reinterpret_cast<const unsigned char *>(secret.constData());
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> signer(d2i_AutoPrivateKey(nullptr, &p, secret.size()),
+                                                               EVP_PKEY_free);
+    QVERIFY(issuer && leaf && signer);
+    auto make = [&](int status, bool stale, bool wrong) -> QByteArray {
+        std::unique_ptr<OCSP_BASICRESP, decltype(&OCSP_BASICRESP_free)> basic(OCSP_BASICRESP_new(),
+                                                                              OCSP_BASICRESP_free);
+        std::unique_ptr<OCSP_CERTID, decltype(&OCSP_CERTID_free)>       id(
+            OCSP_cert_to_id(EVP_sha256(), wrong ? issuer.get() : leaf.get(), issuer.get()), OCSP_CERTID_free);
+        std::unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)> start(X509_gmtime_adj(nullptr, -1800), ASN1_TIME_free);
+        std::unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)> end(X509_gmtime_adj(nullptr, stale ? -900 : 900),
+                                                                  ASN1_TIME_free);
+        if (!basic || !id || !start || !end ||
+            !OCSP_basic_add1_status(basic.get(),
+                                    id.get(),
+                                    status,
+                                    0,
+                                    status == V_OCSP_CERTSTATUS_REVOKED ? start.get() : nullptr,
+                                    start.get(),
+                                    end.get()) ||
+            OCSP_basic_sign(basic.get(), issuer.get(), signer.get(), EVP_sha256(), nullptr, OCSP_NOCERTS) != 1)
+            return {};
+        std::unique_ptr<OCSP_RESPONSE, decltype(&OCSP_RESPONSE_free)> response(
+            OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL, basic.get()), OCSP_RESPONSE_free);
+        if (!response)
+            return {};
+        unsigned char *data = nullptr;
+        const int      size = i2d_OCSP_RESPONSE(response.get(), &data);
+        QByteArray     out(reinterpret_cast<const char *>(data), size);
+        OPENSSL_free(data);
+        return out;
+    };
+    const auto good = make(V_OCSP_CERTSTATUS_GOOD, false, false);
+    QVERIFY(!good.isEmpty());
+    auto tampered                 = good;
+    tampered[tampered.size() - 1] = char(tampered.back() ^ 1);
+    for (auto version : {QCA::TLS::TLS_v1_2, QCA::TLS::TLS_v1_3}) {
+        if (!client.supportedVersions().contains(version))
+            continue;
+        auto check = [&](Policy policy, const QByteArray &response, Status expected, bool accepted) {
+            server.reset();
+            client.reset();
+            QCOMPARE(client.ocspStatus(), Status::NotChecked);
+            QVERIFY(client.peerOcspResponse().isEmpty());
+            QVERIFY(client.setProtocolRange(version, version));
+            client.setTrustedCertificates(trust);
+            QVERIFY(client.setOcspPolicy(policy));
+            server.setCertificate(QCA::CertificateChain(cert), key);
+            QVERIFY(server.setOcspResponse(response));
+            const bool ok = exchange(client, server, host);
+            QCOMPARE(client.ocspStatus(), expected);
+            QCOMPARE(ok, accepted);
+            QCOMPARE(client.peerOcspResponse(), policy == Policy::Disabled ? QByteArray() : response);
+        };
+        check(Policy::Disabled, good, Status::NotChecked, true);
+        check(Policy::IfPresent, {}, Status::Missing, true);
+        check(Policy::Required, {}, Status::Missing, false);
+        check(Policy::Required, good, Status::Good, true);
+        check(Policy::IfPresent, tampered, Status::Invalid, false);
+        check(Policy::Required, good + "x", Status::Invalid, false);
+        check(Policy::Required, make(V_OCSP_CERTSTATUS_GOOD, false, true), Status::Invalid, false);
+        check(Policy::Required, make(V_OCSP_CERTSTATUS_GOOD, true, false), Status::Stale, false);
+        check(Policy::IfPresent, make(V_OCSP_CERTSTATUS_REVOKED, false, false), Status::Revoked, false);
+        check(Policy::Required, make(V_OCSP_CERTSTATUS_UNKNOWN, false, false), Status::Unknown, false);
     }
 }
 #endif

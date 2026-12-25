@@ -25,15 +25,30 @@ DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP ar
 
 Query `TLS::supportsFeature(TLSFeature::…)` on the actual stream or datagram object.
 Check configuration results before connecting. Changes to the provider ABI require
-rebuilding TLS plugins together with QCA.
+rebuilding all provider plugins together with QCA. The plugin interface ID
+is now `com.affinix.qca.Plugin/3.0` so older binaries are rejected before loading.
 
 | Operation | OpenSSL provider | Windows Schannel |
 | --- | --- | --- |
+| Server ALPN | Stream TLS with native ALPN selection | Unavailable |
+| Client and server OCSP stapling | Stream TLS with the native OCSP verification API | Unavailable |
 | Explicit protocol range | TLS 1.2–1.3 where available, DTLS 1.2 | TLS 1.2–1.3 subject to system policy, DTLS 1.2 |
 | Stream group selection | Native groups, including hybrid groups when available | System policy |
 | Negotiated group and peer handshake signature | Reported separately when supported by the SDK | Unavailable |
 | Explicit client session tickets | Stream TLS on builds with session duplication and resumability checks | OS-managed caching only |
 | Keying material exporter | TLS and DTLS | Native keying material attributes where available |
+
+Set `setServerApplicationProtocols()` before starting a server. Server order
+wins. Optional negotiation allows missing or disjoint client offers. Required
+negotiation rejects both. Check `negotiatedApplicationProtocol()` after success.
+
+OCSP stapling is off by default. Use `setOcspResponse()` on the server with
+a current DER response for its leaf. On the client, `setOcspPolicy(IfPresent)`
+permits a missing staple and `Required` rejects it. Both policies force a full
+handshake and reject invalid, stale, unknown or revoked responses. The OpenSSL
+provider uses the configured trust store, allows five minutes of clock skew
+and limits responses without nextUpdate to seven days. No responder is queried.
+Check `ocspStatus()` for diagnostics and authenticate the peer as usual.
 
 An empty group policy preserves backend defaults. The group list identifies
 implemented names, subject to protocol and security policy. Older backends
@@ -58,6 +73,21 @@ application label beginning with `EXPORTER-` and an output size of 1–4096 byte
 Use `channelBinding()` and `srtpKeyingMaterial()` for those specific protocols.
 A null context omits the TLS 1.2 context. Schannel cannot represent a distinct
 explicitly empty TLS 1.2 context and returns an empty result for that request.
+
+## Subject alternative names
+
+`subjectAltNameDer()` preserves the complete GeneralNames sequence, including
+directoryName, registeredID, x400Address and ediPartyName. `subjectOtherNames()`
+returns ordered OID and inner DER pairs, including duplicates. Both the OpenSSL
+and Windows certificate readers expose these values. OpenSSL also supports
+PKCS#10 requests and creation via `CertificateOptions::setOtherNames()`.
+Use `subjectInfo()` for the XMPP, SRVName and SmtpUTF8Mailbox text projections.
+
+Review all requested fields before signing. The existing OpenSSL `signRequest()`
+retains its previous XMPP and SRVName behavior and omits opaque names and
+SmtpUTF8Mailbox. Use `signRequestWithOtherNames()` to replace all requested
+otherNames with an explicitly approved list. This leaves other SAN types,
+constraints and policies subject to the existing issuance rules.
 
 ## Platforms — one Qt crypto API, from desktop to mobile
 

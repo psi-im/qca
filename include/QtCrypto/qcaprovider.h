@@ -95,7 +95,7 @@ public:
     virtual QCA::Provider *createProvider() = 0;
 };
 
-#define QCA_PLUGIN_IID "com.affinix.qca.Plugin/2.0"
+#define QCA_PLUGIN_IID "com.affinix.qca.Plugin/3.0"
 Q_DECLARE_INTERFACE(QCAPlugin, QCA_PLUGIN_IID)
 
 namespace QCA {
@@ -1118,6 +1118,11 @@ class QCA_EXPORT CertBase : public BasicContext
 {
     Q_OBJECT
 public:
+    virtual bool supportsOtherNames() const
+    {
+        return false;
+    }
+
     /**
        Standard constructor
 
@@ -1307,6 +1312,8 @@ public:
        This field is for certificate requests only.
     */
     CertificateRequestFormat format;
+    QList<CertificateOtherName> subjectOtherNames;
+    QByteArray                  subjectAltNameDer;
 };
 
 /**
@@ -1693,6 +1700,11 @@ public:
        \param notValidAfter the expiration date
     */
     virtual CertContext *signRequest(const CSRContext &req, const QDateTime &notValidAfter) const = 0;
+    virtual CertContext *
+    signRequestWithOtherNames(const CSRContext &, const QDateTime &, const QList<CertificateOtherName> &) const
+    {
+        return nullptr;
+    }
 
     /**
        Issue a certificate based on a public key and options, and return
@@ -2696,6 +2708,29 @@ public:
     virtual TLSSessionContext *takeSession() { return nullptr; }
     /** A null context and an explicitly empty context differ under TLS 1.2. */
     virtual SecureArray exportKeyingMaterial(const QByteArray &, const QByteArray &, int) const { return {}; }
+
+    virtual bool setServerAlpn(const QByteArray &, TLS::AlpnPolicy)
+    {
+        return false;
+    }
+    /** Configure before start. Fail the handshake on policy violations and
+        expose the result until the next setup, including on failure. */
+    virtual bool setOcspPolicy(TLS::OcspPolicy)
+    {
+        return false;
+    }
+    virtual bool setOcspResponse(const QByteArray &)
+    {
+        return false;
+    }
+    virtual TLS::OcspStatus ocspStatus() const
+    {
+        return TLS::OcspStatus::NotChecked;
+    }
+    virtual QByteArray peerOcspResponse() const
+    {
+        return {};
+    }
 
     /**
        Store the RFC 7301 offer for the next client handshake and clear it on
