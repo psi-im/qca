@@ -44,6 +44,12 @@ jobs:
           git fetch --force origin master:refs/remotes/origin/master
           git fetch --force --tags
 
+          # Check the candidate before creating a tag, including manual releases.
+          check_windows_cross() {
+            bash .github/scripts/windows-cross.sh "$1" "$tag"
+            checked_sha="$1"
+          }
+          checked_sha=""
           if [[ "$GITHUB_EVENT_NAME" == create && "$GITHUB_REF_NAME" == release-retry/* ]]; then
             # Explicit retry of an unpublished release. The branch encodes the
             # expected previous tag commit, to prevent moving any other tag.
@@ -67,6 +73,7 @@ jobs:
                 exit 1
               fi
               old_ref=$(git rev-parse "refs/tags/$tag")
+              check_windows_cross "$GITHUB_SHA"
               git tag -f "$tag" "$GITHUB_SHA"
               git push --force-with-lease="refs/tags/$tag:$old_ref" origin "refs/tags/$tag"
               echo "Moved unpublished $tag from $old_sha to $GITHUB_SHA"
@@ -81,6 +88,7 @@ jobs:
               test "$(git rev-list -n1 "$tag")" = "$GITHUB_SHA"
             else
               # QCA packages derive their version from the Git tag.
+              check_windows_cross "$GITHUB_SHA"
               git tag "$tag" "$GITHUB_SHA"
               git push origin "refs/tags/$tag"
             fi
@@ -105,12 +113,16 @@ jobs:
 
             sha=$(git rev-parse refs/remotes/origin/master)
             echo "Tag '$tag' does not exist; creating it at current master ($sha)"
+            check_windows_cross "$sha"
             git tag "$tag" "$sha"
             git push origin "refs/tags/$tag"
           else
             sha=$(git rev-list -n1 "$tag")
           fi
 
+          if [[ "$checked_sha" != "$sha" ]]; then
+            check_windows_cross "$sha"
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "Release tag: $tag ($sha)"

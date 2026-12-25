@@ -1188,7 +1188,7 @@ QByteArray createSelfSignedCertificate(const CertificateOptions &opts, const PKe
             if (srv && (text.isEmpty() || text.toUtf8().size() != text.size()))
                 return {};
             CERT_NAME_VALUE value {
-                srv ? CERT_RDN_IA5_STRING : CERT_RDN_UTF8_STRING,
+                DWORD(srv ? CERT_RDN_IA5_STRING : CERT_RDN_UTF8_STRING),
                 {DWORD(text.size() * sizeof(wchar_t)), reinterpret_cast<PBYTE>(const_cast<ushort *>(text.utf16()))}};
             otherValues.push_back(encode(X509_UNICODE_ANY_STRING, &value));
             if (otherValues.back().isEmpty())
