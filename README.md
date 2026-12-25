@@ -40,6 +40,11 @@ implemented names, subject to protocol and security policy. Older backends
 expose a probed subset. A hybrid key exchange says nothing about the certificate
 signature. Missing handshake metadata is returned as an empty string.
 
+Set the protocol range before querying session resumption support. LibreSSL
+4.4.1 supports explicit reuse only with a TLS 1.2-only policy. Its TLS 1.3
+client always starts a fresh session. Leave the default range unchanged to
+keep TLS 1.3 available.
+
 For stream resumption, listen for `sessionTicketReceived()` even after the
 handshake. Keep only the latest opaque `session()` per authenticated service
 and account. Pass it to `setSession()` before reconnecting. The OpenSSL

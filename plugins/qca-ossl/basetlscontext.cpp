@@ -130,7 +130,12 @@ bool BaseOsslTLSContext::supportsFeature(TLSFeature feature) const
 #endif
 #if defined(HAVE_SSL_SESSION_DUP) && defined(HAVE_SSL_SESSION_IS_RESUMABLE)
     case TLSFeature::SessionResumption:
+#ifdef LIBRESSL_VERSION_NUMBER
+        // LibreSSL clients start a fresh TLS 1.3 session even when handed a ticket.
+        return type() == QLatin1String("tls") && maximumVersion == TLS1_2_VERSION;
+#else
         return type() == QLatin1String("tls");
+#endif
 #endif
 #ifdef HAVE_SSL_CTX_SET1_GROUPS_LIST
     case TLSFeature::NamedGroups:
@@ -1260,7 +1265,17 @@ bool BaseOsslTLSContext::init()
         SSL_CTX_sess_set_new_cb(context, [](SSL *connection, SSL_SESSION *session) -> int {
             auto *self = static_cast<BaseOsslTLSContext *>(SSL_get_app_data(connection));
             // No signals inside OpenSSL. Keep only the latest ticket per update.
-            if (self && SSL_SESSION_is_resumable(session))
+#ifdef LIBRESSL_VERSION_NUMBER
+            // SSL_SESSION_is_resumable() is a stub in LibreSSL 4.4.1.
+            // Its new-session callback supplies a nonempty TLS 1.2 session ID
+            // for both stateful sessions and tickets.
+            unsigned int idLength = 0;
+            SSL_SESSION_get_id(session, &idLength);
+            const bool resumable = SSL_version(connection) == TLS1_2_VERSION && idLength != 0;
+#else
+            const bool resumable = SSL_SESSION_is_resumable(session) == 1;
+#endif
+            if (self && resumable)
                 self->pendingTicket.reset(SSL_SESSION_dup(session), SSL_SESSION_free);
             return 0;
         });

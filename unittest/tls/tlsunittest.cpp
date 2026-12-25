@@ -23,6 +23,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTest>
 #include <QtCrypto>
@@ -158,6 +159,13 @@ void TLSUnitTest::nativePeer()
         if (pass != NoTrust)
             client.setTrustedCertificates(trust);
         const bool tickets = client.supportsFeature(QCA::TLSFeature::SessionResumption);
+#if defined(QCA_TEST_SESSION_API) && defined(LIBRESSL_VERSION_NUMBER)
+        // Keep checking actual resumption under TLS 1.2, even though
+        // LibreSSL's SSL_SESSION_is_resumable() always returns zero.
+        QCOMPARE(tickets, protocol == QCA::TLS::TLS_v1_2);
+#elif defined(QCA_TEST_SESSION_API)
+        QVERIFY(tickets);
+#endif
         if (pass == DifferentAlpn && !client.setApplicationProtocols({QByteArrayLiteral("other")}))
             continue;
         if (pass != Initial)

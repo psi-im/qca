@@ -2384,8 +2384,8 @@ public:
     /**
        Configure a new session
 
-       This function will be called before any other configuration
-       functions.
+       Called before per-session configuration. The idle context may
+       already have received a protocol range for capability discovery.
 
        \param serverMode whether to operate as a server (true) or client (false)
        \param hostName the hostname to use
@@ -2687,6 +2687,8 @@ public:
     }
 
     virtual QList<TLS::Version> supportedVersions() const { return {}; }
+    /** Called on the idle context for feature queries, then reapplied after
+        setup() on each connection. Reject invalid ranges without mutation. */
     virtual bool setProtocolRange(TLS::Version, TLS::Version) { return false; }
     virtual QStringList supportedGroups() const { return {}; }
     virtual bool setGroups(const QStringList &) { return false; }

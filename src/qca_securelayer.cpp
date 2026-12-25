@@ -1039,7 +1039,10 @@ bool TLS::setProtocolRange(Version minimum, Version maximum)
     if (d->state != Private::Inactive || !supportsFeature(TLSFeature::ProtocolRange))
         return false;
     const auto versions = supportedVersions();
-    if (minimum > maximum || !versions.contains(minimum) || !versions.contains(maximum))
+    // Expose range-dependent capabilities before startClient(). The range
+    // is applied again after resetting the provider for each handshake.
+    if (minimum > maximum || !versions.contains(minimum) || !versions.contains(maximum)
+        || !d->c->setProtocolRange(minimum, maximum))
         return false;
     d->range = {minimum, maximum};
     return true;
