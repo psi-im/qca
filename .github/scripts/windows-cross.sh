@@ -5,10 +5,19 @@ revision=$(git rev-parse --verify "$1^{commit}")
 echo "Cross-building Windows x64 from $revision"
 version=${2:-$(git describe --tags --abbrev=0 --match "v[0-9]*" "$revision")}
 git archive "$revision" | docker run --rm -i -e QCA_VERSION="${version#v}" fedora:44 bash -euc '
-    dnf -y install cmake ninja-build tar mingw64-gcc-c++ mingw64-qt6-qtbase </dev/null
+    dnf -y --setopt=install_weak_deps=False install cmake ninja-build tar mingw64-gcc-c++ mingw64-qt6-qtbase </dev/null
     mkdir /src
     tar -xf - -C /src
-    x86_64-w64-mingw32-qt6-cmake -S /src -B /build -G Ninja \
+    target=x86_64-w64-mingw32
+    sdk=/usr/$target/sys-root/mingw
+    test -f "$sdk/lib/cmake/Qt6/Qt6Config.cmake"
+    cmake -S /src -B /build -G Ninja \
+        -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+        -DCMAKE_C_COMPILER=$target-gcc -DCMAKE_CXX_COMPILER=$target-g++ \
+        -DCMAKE_RC_COMPILER=$target-windres -DCMAKE_FIND_ROOT_PATH="$sdk" \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+        -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+        -DQt6_DIR="$sdk/lib/cmake/Qt6" -DQT_HOST_PATH=/usr -DQT_HOST_PATH_CMAKE_DIR=/usr/lib64/cmake \
         -DQCA_VERSION="$QCA_VERSION" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/sdk \
         -DCMAKE_CXX_FLAGS=-Werror=narrowing \
         -DBUILD_WITH_QT6=ON -DBUILD_SHARED_LIBS=ON \
