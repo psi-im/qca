@@ -563,7 +563,7 @@ Provider::Context *createCertificateContext(Provider *provider)
 }
 
 namespace {
-class WinTLS : public TLSContext, public TLSPeerNameContext, public TLSApplicationProtocolContext
+class WinTLS : public TLSContext
 {
 public:
     explicit WinTLS(Provider *p, bool datagram = false)

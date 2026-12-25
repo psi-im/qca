@@ -31,7 +31,7 @@ namespace opensslQCAPlugin {
 
 QStringList supportedOsslSRTPProfiles();
 
-class BaseOsslTLSContext : public TLSContext, public TLSApplicationProtocolContext
+class BaseOsslTLSContext : public TLSContext
 {
     Q_OBJECT
 public:

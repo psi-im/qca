@@ -2282,31 +2282,6 @@ public:
     }
 };
 
-/** Optional extension for providers that check names during native chain
-    validation. A pure name mismatch must remain distinguishable from an
-    invalid chain for applications that use service-specific identifiers. */
-class QCA_EXPORT TLSPeerNameContext
-{
-public:
-    virtual ~TLSPeerNameContext();
-    virtual bool peerNameMismatch() const = 0;
-};
-
-/**
-   Optional client ALPN provider extension. Implement alongside TLSContext
-   to avoid changing the vtable of existing plugins. The wire list contains
-   RFC 7301 one-byte length-prefixed names without the outer vector length.
-   Store it for the next client handshake and clear it on reset.
-*/
-class QCA_EXPORT TLSApplicationProtocolContext
-{
-public:
-    virtual ~TLSApplicationProtocolContext();
-    virtual bool supportsClientAlpn() const = 0;
-    virtual void setClientAlpn(const QByteArray &wireList) = 0;
-    virtual QByteArray selectedAlpn() const = 0;
-};
-
 /**
    \class TLSContext qcaprovider.h QtCrypto
 
@@ -2715,6 +2690,42 @@ public:
     virtual TLS::SRTPKeyingMaterial srtpKeyingMaterial() const
     {
         return TLS::SRTPKeyingMaterial();
+    }
+
+    /**
+       Returns true if this provider supports client ALPN for stream TLS.
+    */
+    virtual bool supportsClientAlpn() const
+    {
+        return false;
+    }
+
+    /**
+       Store the RFC 7301 offer for the next client handshake and clear it on
+       reset. The wire list contains one-byte length-prefixed protocol names
+       without the outer vector length.
+    */
+    virtual void setClientAlpn(const QByteArray &wireList)
+    {
+        Q_UNUSED(wireList);
+    }
+
+    /**
+       Returns the negotiated ALPN protocol, or an empty value if none.
+    */
+    virtual QByteArray selectedAlpn() const
+    {
+        return QByteArray();
+    }
+
+    /**
+       Reports a name mismatch found by native certificate validation.
+       Keep chain errors separate in peerCertificateValidity() so callers
+       can verify service-specific identities on a trusted chain.
+    */
+    virtual bool peerNameMismatch() const
+    {
+        return false;
     }
 
 Q_SIGNALS:

@@ -449,14 +449,13 @@ public:
 
         c->setup(serverMode, host, tryCompress);
         if (!serverMode && !applicationProtocols.isEmpty()) {
-            auto *alpn = dynamic_cast<TLSApplicationProtocolContext *>(c);
-            if (!alpn || !alpn->supportsClientAlpn()) {
+            if (!c->supportsClientAlpn()) {
                 errorCode = TLS::ErrorInit;
                 actionQueue += Action(Action::InitError);
                 actionTrigger.start();
                 return;
             }
-            alpn->setClientAlpn(applicationProtocols);
+            c->setClientAlpn(applicationProtocols);
         }
 
         if (con_ssfMode)
@@ -550,10 +549,8 @@ public:
             peerCert = c->peerCertificateChain();
             if (!peerCert.isEmpty()) {
                 peerValidity = c->peerCertificateValidity();
-                if (peerValidity == ValidityGood && !host.isEmpty()) {
-                    const auto *native = dynamic_cast<const TLSPeerNameContext *>(c);
-                    hostMismatch = (native && native->peerNameMismatch()) || !peerCert.primary().matchesHostName(host);
-                }
+                if (peerValidity == ValidityGood && !host.isEmpty())
+                    hostMismatch = c->peerNameMismatch() || !peerCert.primary().matchesHostName(host);
             }
 
             if (connect_peerCertificateAvailable) {
@@ -1013,13 +1010,9 @@ bool TLS::canCompress() const
     return d->c && d->c->canCompress();
 }
 
-TLSPeerNameContext::~TLSPeerNameContext() = default;
-TLSApplicationProtocolContext::~TLSApplicationProtocolContext() = default;
-
 bool TLS::setApplicationProtocols(const QList<QByteArray> &protocols)
 {
-    const auto *alpn = dynamic_cast<const TLSApplicationProtocolContext *>(d->c);
-    if (d->mode != Stream || !alpn || !alpn->supportsClientAlpn())
+    if (d->mode != Stream || !d->c || !d->c->supportsClientAlpn())
         return false;
     QByteArray wire;
     for (const auto &name : protocols) {
@@ -1034,8 +1027,7 @@ bool TLS::setApplicationProtocols(const QList<QByteArray> &protocols)
 
 QByteArray TLS::negotiatedApplicationProtocol() const
 {
-    const auto *alpn = dynamic_cast<const TLSApplicationProtocolContext *>(d->c);
-    return alpn && isHandshaken() ? alpn->selectedAlpn() : QByteArray();
+    return d->c && isHandshaken() ? d->c->selectedAlpn() : QByteArray();
 }
 
 bool TLS::canSetHostName() const
