@@ -66,17 +66,17 @@ jobs:
   build:
     needs: inspect
     if: needs.inspect.outputs.ready != 'true'
-    # Xcode supports both target architectures, so an unavailable Apple Silicon
-    # runner does not block publication. Native execution of the cross-built
-    # ARM64 CLI is checked when the dependency is installed on an ARM64 runner.
-    runs-on: macos-15-intel
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v5
+      - id: image
+        uses: ./.github/actions/setup-qca-osxcross
       - name: Compile and verify shared OpenSSL
         shell: bash
         env:
+          IMAGE: ${{ steps.image.outputs.image }}
           ARCH: ${{ inputs.architecture }}
           VERSION: ${{ needs.inspect.outputs.version }}
           SOURCE_SHA256: ${{ needs.inspect.outputs.sha256 }}
@@ -84,11 +84,11 @@ jobs:
           TAG: ${{ needs.inspect.outputs.tag }}
         run: |
           set -euo pipefail
-          bash .github/scripts/build-macos-openssl.sh "$VERSION" "$SOURCE_SHA256" "$TARGET" "$ARCH" "$PWD/openssl-bundle"
+          bash .github/osxcross/run.sh .github/scripts/build-macos-openssl.sh "$VERSION" "$SOURCE_SHA256" "$TARGET" "$ARCH" /src/openssl-bundle
           asset="${TAG#deps-}-macos-$ARCH.tar.gz"
           mkdir assets
           tar -czf "assets/$asset" -C openssl-bundle .
-          (cd assets; shasum -a 256 "$asset" > "$asset.sha256")
+          (cd assets; sha256sum "$asset" > "$asset.sha256")
       - uses: actions/upload-artifact@v6
         with:
           name: openssl-macos-${{ inputs.architecture }}

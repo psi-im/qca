@@ -1,0 +1,34 @@
+name: Native macOS runtime tests
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            platform: macos-x86_64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/test-desktop
+        with:
+          platform: ${{ matrix.platform }}
+      - name: Exercise Cyrus mechanisms and arithmetic on macOS
+        run: |
+          set -euo pipefail
+          cc "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" .github/scripts/verify-cyrus.c \
+            -Icyrus/include cyrus/lib/libsasl2.a "$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib" \
+            "-Wl,-rpath,$OPENSSL_ROOT_DIR/lib" -o verify-cyrus
+          ./verify-cyrus
+          cmake --build build --parallel 2 --target bigintunittest bigintmodunittest securearrayunittest
+          export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib:${DYLD_FRAMEWORK_PATH:-}"
+          export DYLD_LIBRARY_PATH="$PWD/build/lib:$OPENSSL_ROOT_DIR/lib:${DYLD_LIBRARY_PATH:-}"
+          ctest --test-dir build -R '^(BigInteger|BigIntegerModularArithmetic|SecureArray)$' --output-on-failure --no-tests=error

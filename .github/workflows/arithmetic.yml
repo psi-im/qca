@@ -121,8 +121,6 @@ jobs:
             shared: 'ON'
           - os: windows-latest
             shared: 'OFF'
-          - os: macos-15-intel
-            shared: 'ON'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -135,7 +133,6 @@ jobs:
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b
           cache: true
       - uses: ilammy/msvc-dev-cmd@v1
-        if: runner.os == 'Windows'
       - name: Configure, build and test
         shell: bash
         run: |
@@ -145,10 +142,19 @@ jobs:
             -DBUILD_PLUGINS=none -DBUILD_OSSL_STATIC_PROVIDER=OFF -DBUILD_TOOLS=OFF -DBUILD_TESTS=ON \
             -DOSX_FRAMEWORK=OFF
           cmake --build build-arithmetic --parallel 2 --target bigintunittest bigintmodunittest securearrayunittest
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            export PATH="$(cygpath -u "$QT_ROOT_DIR")/bin:$PWD/build-arithmetic/bin:$PWD/build-arithmetic/lib:$PATH"
-          else
-            export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib:${DYLD_FRAMEWORK_PATH:-}"
-            export DYLD_LIBRARY_PATH="$PWD/build-arithmetic/lib:${DYLD_LIBRARY_PATH:-}"
-          fi
+          export PATH="$(cygpath -u "$QT_ROOT_DIR")/bin:$PWD/build-arithmetic/bin:$PWD/build-arithmetic/lib:$PATH"
           ctest --test-dir build-arithmetic -R '^(BigInteger|BigIntegerModularArithmetic|SecureArray)$' --output-on-failure --no-tests=error
+
+  macos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: image
+        uses: ./.github/actions/setup-qca-osxcross
+      - name: Link and audit arithmetic tests for both macOS targets
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: bash .github/osxcross/run.sh .github/osxcross/arithmetic.sh

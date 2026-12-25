@@ -1,5 +1,9 @@
 name: Install pinned shared macOS OpenSSL
 description: Download and verify the QCA project macOS dependency bundle
+inputs:
+  architecture:
+    description: Target architecture, defaulting to the native CPU
+    required: false
 runs:
   using: composite
   steps:
@@ -8,6 +12,7 @@ runs:
     - name: Download and validate OpenSSL
       shell: bash
       env:
+        ARCH: ${{ inputs.architecture }}
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ steps.lock.outputs.macos_openssl_tag }}
         VERSION: ${{ steps.lock.outputs.macos_openssl_version }}
@@ -15,7 +20,7 @@ runs:
         SOURCE_SHA256: ${{ steps.lock.outputs.macos_openssl_sha256 }}
       run: |
         set -euo pipefail
-        arch=$(uname -m)
+        arch=${ARCH:-$(uname -m)}
         asset="${TAG#deps-}-macos-$arch.tar.gz"
         root="$RUNNER_TEMP/qca-openssl"
         work=$(mktemp -d)
@@ -30,10 +35,14 @@ runs:
         grep -Fx "source-sha256=$SOURCE_SHA256" "$root/openssl-bundle.txt"
         grep -Fx "linkage=shared" "$root/openssl-bundle.txt"
         test -s "$root/licenses/OpenSSL-LICENSE.txt"
-        python3 .github/scripts/verify-macos-target.py "$arch" "$TARGET" \
-          "$root/lib/libcrypto.3.dylib" "$root/lib/libssl.3.dylib" "$root/bin/openssl"
-        "$root/bin/openssl" version | grep -F "OpenSSL $VERSION "
-        "$root/bin/openssl" list -providers -provider default -provider legacy
+        # Linux checks Mach-O files inside the target toolchain container.
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          test "$arch" = "$(uname -m)"
+          python3 .github/scripts/verify-macos-target.py "$arch" "$TARGET" \
+            "$root/lib/libcrypto.3.dylib" "$root/lib/libssl.3.dylib" "$root/bin/openssl"
+          "$root/bin/openssl" version | grep -F "OpenSSL $VERSION "
+          "$root/bin/openssl" list -providers -provider default -provider legacy | grep -E "^  legacy$"
+        fi
         {
           echo "OPENSSL_ROOT_DIR=$root"
           echo "MACOSX_DEPLOYMENT_TARGET=$TARGET"

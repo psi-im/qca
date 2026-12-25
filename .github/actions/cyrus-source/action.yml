@@ -1,0 +1,9 @@
+name: Select pinned Cyrus SASL source
+description: Set the source for Unix and Android builds
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        echo "CYRUS_REPOSITORY=Ri0n/cyrus-sasl" >> "$GITHUB_ENV"
+        echo "CYRUS_COMMIT=a7896bf34304d726c1b81f153a1e2e165f1bdc13" >> "$GITHUB_ENV"

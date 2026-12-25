@@ -7,20 +7,10 @@ cyrus=$work/cyrus
 sdk=$work/sdk
 target=$(python3 cmake/modules/json_get.py dependencies.lock.json macos_openssl deployment_target)
 qt=$(python3 cmake/modules/json_get.py dependencies.lock.json qt version)
-case "$arch" in
-  x86_64) triple=x86_64 ;;
-  arm64) triple=aarch64 ;;
-  *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
-esac
-# Packaging needs the architecture-specific Mach-O tools; CMake target selection
-# itself is handled by the shared driver.
 configure=/opt/ci-toolkit/osxcross/configure.sh
-ar=$(find /osxcross/bin -maxdepth 1 -name "$triple-apple-darwin*-ar" -print -quit)
-if [[ -z "$ar" && "$arch" == arm64 ]]; then
-    ar=$(find /osxcross/bin -maxdepth 1 -name "arm64-apple-darwin*-ar" -print -quit)
-fi
-test -n "$ar"
-tool_prefix=${ar%-ar}
+source /opt/ci-toolkit/osxcross/environment.sh
+osxcross_environment "$arch" "$target"
+tool_prefix=$OSXCROSS_TOOL_PREFIX
 echo "Target $arch, minimum macOS $target"
 python3 .github/scripts/verify-macos-target.py "$arch" "$target" \
     "$openssl/lib/libcrypto.3.dylib" "$openssl/lib/libssl.3.dylib" "$openssl/bin/openssl" "$cyrus/lib/libsasl2.a"
@@ -76,27 +66,7 @@ test -n "$(find "$symbols" -type d -name '*.dSYM' -print -quit)"
 bash .github/scripts/stage-macos-openssl-runtime.sh "$openssl" "$sdk" "$tool_prefix-install_name_tool"
 # CMake's install_name_tool edits invalidate linker-generated signatures.
 # Sign the installed files, not symlinks, after all binary modifications.
-verify_signature() {
-    local binary=$1 verification status
-    if verification=$(rcodesign verify "$binary"); then
-        printf '%s\n' "$verification"
-        return 0
-    else
-        status=$?
-    fi
-    printf '%s\n' "$verification"
-    # rcodesign 0.29.0 deliberately creates an empty CMS blob when signing
-    # ad-hoc, but its verifier tries to decode that blob as a CMS signature.
-    # Accept ONLY the standalone known diagnostic; additional digest or
-    # Mach-O errors (including multi-line output) must still fail.
-    if [[ "$status" == 1 && ( "$verification" == "no cryptographic signature present" ||
-          "$verification" == "CMS error: missing further values (at position 0)" ) ]]; then
-        return 0
-    fi
-    echo "Signature verification failed for $binary" >&2
-    return 1
-}
-
+source .github/osxcross/signature.sh
 signed=0
 while IFS= read -r -d '' binary; do
     if [[ $(file -b "$binary") != *Mach-O* ]]; then

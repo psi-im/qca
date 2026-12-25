@@ -24,8 +24,6 @@ concurrency:
 env:
   CYRUS_VERSION: 2.1.28
   CYRUS_REVISION: r8
-  CYRUS_REPOSITORY: Ri0n/cyrus-sasl
-  CYRUS_COMMIT: a7896bf34304d726c1b81f153a1e2e165f1bdc13
   OPENSSL_VERSION: 3.5.2
   ANDROID_NDK_VERSION: r27c
   ANDROID_API: 28
@@ -73,8 +71,8 @@ jobs:
           matrix=$(cat <<'JSON'
           [
             {"os":"windows-latest","platform":"windows-x64","kind":"windows"},
-            {"os":"macos-15","platform":"macos-arm64","kind":"unix"},
-            {"os":"macos-15-intel","platform":"macos-x86_64","kind":"unix"},
+            {"os":"ubuntu-24.04","arch":"arm64","platform":"macos-arm64","kind":"unix"},
+            {"os":"ubuntu-24.04","arch":"x86_64","platform":"macos-x86_64","kind":"unix"},
             {"os":"ubuntu-latest","platform":"android-arm64-v8a","kind":"android","abi":"arm64-v8a","host":"aarch64-linux-android","clang":"aarch64-linux-android","openssl_target":"android-arm64"},
             {"os":"ubuntu-latest","platform":"android-x86_64","kind":"android","abi":"x86_64","host":"x86_64-linux-android","clang":"x86_64-linux-android","openssl_target":"android-x86_64"}
           ]
@@ -98,6 +96,7 @@ jobs:
       - uses: actions/checkout@v5
       - id: dependency_lock
         uses: ./.github/actions/load-dependency-lock
+      - uses: ./.github/actions/cyrus-source
       - name: Select dependency release and source
         id: asset
         shell: bash
@@ -144,14 +143,11 @@ jobs:
       - name: Install pinned macOS OpenSSL
         if: steps.existing.outputs.skip != 'true' && matrix.kind == 'unix'
         uses: ./.github/actions/setup-macos-openssl
-
-      - name: Install macOS source-build dependencies
+        with:
+          architecture: ${{ matrix.arch }}
+      - id: image
         if: steps.existing.outputs.skip != 'true' && matrix.kind == 'unix'
-        shell: bash
-        run: |
-          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
-          brew install autoconf automake libtool
-          echo "$(brew --prefix libtool)/libexec/gnubin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup-qca-osxcross
 
       - name: Install Android source-build dependencies
         if: steps.existing.outputs.skip != 'true' && matrix.kind == 'android'
@@ -161,7 +157,7 @@ jobs:
           sudo apt-get install -y autoconf automake libtool make perl patch
 
       - name: Prepare pinned Cyrus SASL source
-        if: steps.existing.outputs.skip != 'true'
+        if: steps.existing.outputs.skip != 'true' && matrix.kind != 'unix'
         shell: bash
         run: |
           if [[ '${{ matrix.kind }}' == windows ]]; then
@@ -191,15 +187,15 @@ jobs:
           Copy-Item include\*.h ../bundle/include/sasl/
           Copy-Item lib\libsasl2-static.lib ../bundle/lib/
 
-      - name: Build macOS static Cyrus SASL
+      - name: Build and link macOS static Cyrus SASL
         if: steps.existing.outputs.skip != 'true' && matrix.kind == 'unix'
         shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
-          export CFLAGS="-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
-          export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib -Wl,-rpath,$OPENSSL_ROOT_DIR/lib -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET"
-          export LIBS="$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib"
-          .github/scripts/build-cyrus-unix.sh "cyrus-sasl-${CYRUS_VERSION}" "$PWD/bundle"
+          bash .github/osxcross/run.sh .github/osxcross/cyrus.sh "$ARCH" "$MACOSX_DEPLOYMENT_TARGET" \
+            "$CYRUS_VERSION" "$CYRUS_REPOSITORY" "$CYRUS_COMMIT"
 
       - name: Set up Android NDK
         if: steps.existing.outputs.skip != 'true' && matrix.kind == 'android'
@@ -264,16 +260,6 @@ jobs:
           if ($deps -match '(?i)(libcrypto|libssl|libsasl|sasl2).*\.dll') {
             throw 'Native static Cyrus SASL unexpectedly imports a crypto or SASL DLL'
           }
-
-      - name: Verify macOS mechanisms
-        if: steps.existing.outputs.skip != 'true' && matrix.kind == 'unix'
-        shell: bash
-        run: |
-          python3 .github/scripts/verify-macos-target.py "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" bundle/lib/libsasl2.a
-          cc "-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET" .github/scripts/verify-cyrus.c \
-            -Ibundle/include bundle/lib/libsasl2.a "$OPENSSL_ROOT_DIR/lib/libcrypto.3.dylib" \
-            "-Wl,-rpath,$OPENSSL_ROOT_DIR/lib" -o verify-cyrus
-          ./verify-cyrus
 
       - name: Verify Android static archive links
         if: steps.existing.outputs.skip != 'true' && matrix.kind == 'android'

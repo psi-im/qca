@@ -1,11 +1,14 @@
-name: macOS cross-build validation
+name: macOS dependency builds from source
 on:
-  push:
-    branches: [experiment/osxcross-macos]
   pull_request:
     paths:
       - '.github/osxcross/**'
-      - '.github/actions/build-qca-osxcross/**'
+      - '.github/actions/setup-qca-osxcross/**'
+      - '.github/actions/cyrus-source/**'
+      - '.github/scripts/build-cyrus-unix.sh'
+      - '.github/scripts/prepare-cyrus-source.sh'
+      - '.github/scripts/verify-cyrus.c'
+      - '.github/workflows/build-cyrus-sasl-bundles.yml'
       - '.github/scripts/build-macos-openssl.sh'
       - '.github/scripts/stage-macos-openssl-runtime.sh'
       - '.github/scripts/verify-macos-target.py'
@@ -20,21 +23,30 @@ concurrency:
   cancel-in-progress: true
 jobs:
   dependencies:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    uses: ./.github/workflows/deps-cyrus-sasl.yml
-    with:
-      include_android_x86: false
-    permissions:
-      contents: write
-  cross-build:
-    if: always() && (needs.dependencies.result == 'success' || needs.dependencies.result == 'skipped')
-    needs: dependencies
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - name: Check reachable QCA version tag
-        run: git describe --tags --abbrev=0 --match 'v[0-9]*'
-      - uses: ./.github/actions/build-qca-osxcross
+      - uses: ./.github/actions/cyrus-source
+      - id: lock
+        uses: ./.github/actions/load-dependency-lock
+      - id: image
+        uses: ./.github/actions/setup-qca-osxcross
+      - name: Build OpenSSL and link the Cyrus mechanism checker without publishing
+        env:
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ${{ steps.image.outputs.image }}
+          TARGET: ${{ steps.lock.outputs.macos_deployment_target }}
+          VERSION: ${{ steps.lock.outputs.macos_openssl_version }}
+          SOURCE_SHA256: ${{ steps.lock.outputs.macos_openssl_sha256 }}
+          CYRUS_VERSION: ${{ steps.lock.outputs.cyrus_macos_version }}
+        run: |
+          set -euo pipefail
+          bash .github/osxcross/run.sh .github/scripts/build-macos-openssl.sh "$VERSION" "$SOURCE_SHA256" "$TARGET" "$ARCH" /src/openssl-bundle
+          export OPENSSL_ROOT_DIR="$PWD/openssl-bundle"
+          bash .github/osxcross/run.sh .github/osxcross/cyrus.sh "$ARCH" "$TARGET" \
+            "$CYRUS_VERSION" "$CYRUS_REPOSITORY" "$CYRUS_COMMIT"
