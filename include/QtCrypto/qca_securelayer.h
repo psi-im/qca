@@ -37,8 +37,6 @@
 #include "qca_publickey.h"
 #include <QObject>
 
-#define QCA_HAS_CLIENT_ALPN 1
-
 namespace QCA {
 
 /**

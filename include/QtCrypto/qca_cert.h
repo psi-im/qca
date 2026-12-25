@@ -37,8 +37,6 @@
 #include "qca_publickey.h"
 #include <QDateTime>
 
-#define QCA_HAS_SERVICE_IDENTITY 1
-
 namespace QCA {
 
 class CertContext;
