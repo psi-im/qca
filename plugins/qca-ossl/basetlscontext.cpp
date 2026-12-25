@@ -121,19 +121,115 @@ Provider::Context *BaseOsslTLSContext::clone() const
     return nullptr;
 }
 
-bool BaseOsslTLSContext::canCompress() const
+bool BaseOsslTLSContext::supportsFeature(TLSFeature feature) const
 {
-    // TODO
-    return false;
+    switch (feature) {
+#ifdef HAVE_OPENSSL_CLIENT_ALPN
+    case TLSFeature::ClientALPN:
+        return type() == QLatin1String("tls");
+#endif
+#if defined(HAVE_SSL_SESSION_DUP) && defined(HAVE_SSL_SESSION_IS_RESUMABLE)
+    case TLSFeature::SessionResumption:
+        return type() == QLatin1String("tls");
+#endif
+#ifdef HAVE_SSL_CTX_SET1_GROUPS_LIST
+    case TLSFeature::NamedGroups:
+        return type() == QLatin1String("tls");
+#endif
+#ifdef HAVE_SSL_GET_PEER_SIGNATURE_TYPE_NID
+    case TLSFeature::PeerSignatureAlgorithm:
+#endif
+#ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
+    case TLSFeature::ServerNameIndication:
+#endif
+#if defined(HAVE_SSL_GET0_GROUP_NAME) || (defined(HAVE_SSL_GET_NEGOTIATED_GROUP) && defined(HAVE_SSL_GROUP_TO_NAME))
+    case TLSFeature::NegotiatedGroup:
+#endif
+    case TLSFeature::ProtocolRange:
+    case TLSFeature::KeyingMaterialExporter:
+        return true;
+    default:
+        return TLSContext::supportsFeature(feature);
+    }
 }
 
-bool BaseOsslTLSContext::supportsClientAlpn() const
+QList<TLS::Version> BaseOsslTLSContext::supportedVersions() const
 {
-#ifdef HAVE_OPENSSL_CLIENT_ALPN
-    return true;
-#else
-    return false;
+    if (type() == QLatin1String("dtls"))
+        return {TLS::DTLS_v1_2};
+    QList<TLS::Version> versions {TLS::TLS_v1_2};
+#if defined(TLS1_3_VERSION) && !defined(OPENSSL_NO_TLS1_3) && (defined(HAVE_OPENSSL_SET_CIPHERSUITES) || defined(OPENSSL_IS_BORINGSSL))
+    versions.append(TLS::TLS_v1_3);
 #endif
+    return versions;
+}
+
+bool BaseOsslTLSContext::setProtocolRange(TLS::Version minimum, TLS::Version maximum)
+{
+    const auto versions = supportedVersions();
+    if (minimum > maximum || !versions.contains(minimum) || !versions.contains(maximum))
+        return false;
+    const auto native = [](TLS::Version version) -> int {
+#ifdef TLS1_3_VERSION
+        if (version == TLS::TLS_v1_3)
+            return TLS1_3_VERSION;
+#endif
+        return version == TLS::DTLS_v1_2 ? DTLS1_2_VERSION : TLS1_2_VERSION;
+    };
+    minimumVersion = native(minimum);
+    maximumVersion = native(maximum);
+    return true;
+}
+
+QStringList BaseOsslTLSContext::supportedGroups() const
+{
+    QStringList names;
+#ifdef HAVE_SSL_CTX_SET1_GROUPS_LIST
+    if (!supportsFeature(TLSFeature::NamedGroups))
+        return {};
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_method()), SSL_CTX_free);
+    if (!ctx)
+        return {};
+#ifdef HAVE_SSL_CTX_GET0_IMPLEMENTED_GROUPS
+    auto *list = sk_OPENSSL_CSTRING_new_null();
+    if (list && SSL_CTX_get0_implemented_groups(ctx.get(), 0, list) == 1) {
+        for (int i = 0; i < sk_OPENSSL_CSTRING_num(list); ++i)
+            names.append(QString::fromLatin1(sk_OPENSSL_CSTRING_value(list, i)));
+    }
+    sk_OPENSSL_CSTRING_free(list);
+#else
+    // Older backends cannot enumerate groups. Probe individual standard names.
+    for (const char *name : {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024",
+                             "X25519", "X448", "P-256", "P-384", "P-521", "ffdhe2048", "ffdhe3072", "ffdhe4096"}) {
+        if (SSL_CTX_set1_groups_list(ctx.get(), name) == 1)
+            names.append(QString::fromLatin1(name));
+        else
+            ERR_clear_error();
+    }
+#endif
+#endif
+    return names;
+}
+
+bool BaseOsslTLSContext::setGroups(const QStringList &groups)
+{
+    if (!supportsFeature(TLSFeature::NamedGroups))
+        return false;
+    selectedGroups = groups;
+    return true;
+}
+
+SecureArray BaseOsslTLSContext::exportKeyingMaterial(const QByteArray &label, const QByteArray &ctx, int length) const
+{
+    if (!ssl || mode != Active || !SSL_is_init_finished(ssl) || length <= 0 || length > 4096)
+        return {};
+    SecureArray result(length);
+    if (SSL_export_keying_material(ssl, reinterpret_cast<unsigned char *>(result.data()), size_t(length),
+                                   label.constData(), size_t(label.size()),
+                                   reinterpret_cast<const unsigned char *>(ctx.constData()), size_t(ctx.size()),
+                                   ctx.isNull() ? 0 : 1) != 1)
+        return {};
+    return result;
 }
 
 QByteArray BaseOsslTLSContext::selectedAlpn() const
@@ -147,15 +243,6 @@ QByteArray BaseOsslTLSContext::selectedAlpn() const
     }
 #endif
     return {};
-}
-
-bool BaseOsslTLSContext::canSetHostName() const
-{
-#ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
-    return true;
-#else
-    return false;
-#endif
 }
 
 int BaseOsslTLSContext::maxSSF() const
@@ -211,8 +298,36 @@ void BaseOsslTLSContext::setCertificate(const CertificateChain &_cert, const Pri
 
 void BaseOsslTLSContext::setSessionId(const TLSSessionContext &id)
 {
-    // TODO
+#if defined(HAVE_SSL_SESSION_DUP) && defined(HAVE_SSL_SESSION_IS_RESUMABLE)
+    const auto *token = qobject_cast<const OsslSession *>(&id);
+    if (!token || !token->ticket || serv || !cert.isNull() || targetHostName.isEmpty()
+        || token->host != targetHostName || token->alpn != alpnOffer || token->groups != selectedGroups
+        || token->chain.isEmpty() || token->chain.validate(trusted, {}, UsageTLSServer) != ValidityGood)
+        return;
+    // Each connection owns a new SSL_CTX. Never share its session cache links.
+    offeredTicket.reset(SSL_SESSION_dup(token->ticket.get()), SSL_SESSION_free);
+    if (offeredTicket)
+        verifiedChain = token->chain;
+#else
     Q_UNUSED(id);
+#endif
+}
+
+TLSSessionContext *BaseOsslTLSContext::takeSession()
+{
+    if (!pendingTicket)
+        return nullptr;
+    if (vr != ValidityGood || verifiedChain.isEmpty() || !cert.isNull() || targetHostName.isEmpty()) {
+        pendingTicket.reset();
+        return nullptr;
+    }
+    auto *token = new OsslSession(provider());
+    token->ticket = std::move(pendingTicket);
+    token->host = targetHostName;
+    token->chain = verifiedChain;
+    token->alpn = alpnOffer;
+    token->groups = selectedGroups;
+    return token;
 }
 
 bool BaseOsslTLSContext::clientHelloReceived() const
@@ -282,19 +397,7 @@ QByteArray BaseOsslTLSContext::channelBinding(const QString &type) const
         if (!supported)
             return QByteArray();
 
-        static const char exporterLabel[] = "EXPORTER-Channel-Binding";
-        QByteArray        result(32, '\0');
-        if (SSL_export_keying_material(ssl,
-                                       reinterpret_cast<unsigned char *>(result.data()),
-                                       static_cast<size_t>(result.size()),
-                                       exporterLabel,
-                                       sizeof(exporterLabel) - 1,
-                                       nullptr,
-                                       0,
-                                       0) != 1) {
-            return QByteArray();
-        }
-        return result;
+        return exportKeyingMaterial(QByteArrayLiteral("EXPORTER-Channel-Binding"), {}, 32).toByteArray();
     }
 
     if (type == QLatin1String("tls-unique")) {
@@ -392,18 +495,9 @@ TLS::SRTPKeyingMaterial BaseOsslTLSContext::srtpKeyingMaterial() const
     if (totalLength <= 0)
         return TLS::SRTPKeyingMaterial();
 
-    SecureArray       material(totalLength);
-    static const char exporterLabel[] = "EXTRACTOR-dtls_srtp";
-    if (SSL_export_keying_material(ssl,
-                                   reinterpret_cast<unsigned char *>(material.data()),
-                                   static_cast<size_t>(material.size()),
-                                   exporterLabel,
-                                   sizeof(exporterLabel) - 1,
-                                   nullptr,
-                                   0,
-                                   0) != 1) {
-        return TLS::SRTPKeyingMaterial();
-    }
+    auto material = exportKeyingMaterial(QByteArrayLiteral("EXTRACTOR-dtls_srtp"), {}, totalLength);
+    if (material.size() != totalLength)
+        return {};
 
     int               offset          = 0;
     const SecureArray clientMasterKey = secureSlice(material, offset, profile->masterKeyLength);
@@ -611,6 +705,11 @@ void BaseOsslTLSContext::reset()
 
     targetHostName.clear();
     alpnOffer.clear();
+    minimumVersion = maximumVersion = 0;
+    selectedGroups.clear();
+    verifiedChain.clear();
+    offeredTicket.reset();
+    pendingTicket.reset();
     receivedHostName.clear();
     srtpProfiles.clear();
     clientHelloSeen = false;
@@ -910,7 +1009,25 @@ TLSContext::SessionInfo BaseOsslTLSContext::sessionInfo() const
 
     sessInfo.cipherMaxBits = SSL_get_cipher_bits(ssl, &(sessInfo.cipherBits));
 
-    sessInfo.id = nullptr; // TODO: session resuming
+    sessInfo.resumed = SSL_session_reused(ssl) == 1;
+#ifdef HAVE_SSL_GET0_GROUP_NAME
+    if (const auto *group = SSL_get0_group_name(ssl))
+        sessInfo.negotiatedGroup = QString::fromLatin1(group);
+#elif defined(HAVE_SSL_GET_NEGOTIATED_GROUP) && defined(HAVE_SSL_GROUP_TO_NAME)
+    if (const auto *group = SSL_group_to_name(ssl, SSL_get_negotiated_group(ssl)))
+        sessInfo.negotiatedGroup = QString::fromLatin1(group);
+#endif
+#ifdef HAVE_SSL_GET_PEER_SIGNATURE_TYPE_NID
+    int signature = NID_undef;
+    if (!sessInfo.resumed && SSL_get_peer_signature_type_nid(ssl, &signature) == 1 && signature != NID_undef) {
+        sessInfo.peerSignatureAlgorithm = QString::fromLatin1(OBJ_nid2sn(signature));
+#ifdef HAVE_SSL_GET_PEER_SIGNATURE_NID
+        int digest = NID_undef;
+        if (SSL_get_peer_signature_nid(ssl, &digest) == 1 && digest != NID_undef)
+            sessInfo.peerSignatureAlgorithm += QLatin1Char('/') + QString::fromLatin1(OBJ_nid2sn(digest));
+#endif
+    }
+#endif
 
     return sessInfo;
 }
@@ -1037,14 +1154,24 @@ bool BaseOsslTLSContext::applyConstraints()
     if (!datagram && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
         return false;
 #endif
-    if (modern.isEmpty()) {
-        const int maximumVersion = datagram ? DTLS1_2_VERSION : TLS1_2_VERSION;
-        if (SSL_CTX_set_max_proto_version(context, maximumVersion) != 1)
+    int lower = minimumVersion;
+    int upper = maximumVersion;
+    if (modern.isEmpty())
+        upper = datagram ? DTLS1_2_VERSION : TLS1_2_VERSION;
+#ifdef TLS1_3_VERSION
+    if (legacy.isEmpty())
+        lower = TLS1_3_VERSION;
+#endif
+    if ((!datagram && lower && upper && lower > upper)
+        || (lower && SSL_CTX_set_min_proto_version(context, lower) != 1)
+        || (upper && SSL_CTX_set_max_proto_version(context, upper) != 1))
+        return false;
+#ifdef HAVE_SSL_CTX_SET1_GROUPS_LIST
+    if (!selectedGroups.isEmpty()) {
+        const auto names = selectedGroups.join(QLatin1Char(':')).toLatin1();
+        if (SSL_CTX_set1_groups_list(context, names.constData()) != 1)
             return false;
     }
-#ifdef TLS1_3_VERSION
-    if (legacy.isEmpty() && SSL_CTX_set_min_proto_version(context, TLS1_3_VERSION) != 1)
-        return false;
 #endif
     return true;
 }
@@ -1127,14 +1254,26 @@ bool BaseOsslTLSContext::init()
         }
     }
 
+#if defined(HAVE_SSL_SESSION_DUP) && defined(HAVE_SSL_SESSION_IS_RESUMABLE)
+    if (!serv && supportsFeature(TLSFeature::SessionResumption)) {
+        SSL_CTX_set_session_cache_mode(context, SSL_SESS_CACHE_CLIENT | SSL_SESS_CACHE_NO_INTERNAL_STORE);
+        SSL_CTX_sess_set_new_cb(context, [](SSL *connection, SSL_SESSION *session) -> int {
+            auto *self = static_cast<BaseOsslTLSContext *>(SSL_get_app_data(connection));
+            // No signals inside OpenSSL. Keep only the latest ticket per update.
+            if (self && SSL_SESSION_is_resumable(session))
+                self->pendingTicket.reset(SSL_SESSION_dup(session), SSL_SESSION_free);
+            return 0;
+        });
+    }
+#endif
     ssl = SSL_new(context);
     if (!ssl) {
         SSL_CTX_free(context);
         context = nullptr;
         return false;
     }
-#ifdef OPENSSL_IS_BORINGSSL
-    if (serv && SSL_set_app_data(ssl, this) != 1) {
+#if defined(OPENSSL_IS_BORINGSSL) || (defined(HAVE_SSL_SESSION_DUP) && defined(HAVE_SSL_SESSION_IS_RESUMABLE))
+    if (SSL_set_app_data(ssl, this) != 1 || (offeredTicket && SSL_set_session(ssl, offeredTicket.get()) != 1)) {
         SSL_free(ssl);
         ssl = nullptr;
         SSL_CTX_free(context);
@@ -1203,6 +1342,14 @@ bool BaseOsslTLSContext::init()
 
 void BaseOsslTLSContext::getCert()
 {
+    const bool resumed = !serv && offeredTicket && SSL_session_reused(ssl) == 1;
+    offeredTicket.reset();
+    if (resumed) {
+        peercert = verifiedChain.primary();
+        vr = verifiedChain.validate(trusted, {}, UsageTLSServer);
+        return;
+    }
+    verifiedChain.clear();
     // verify the certificate
     Validity code           = ErrorValidityUnknown;
     STACK_OF(X509) *x_chain = SSL_get_peer_cert_chain(ssl);
@@ -1246,7 +1393,11 @@ void BaseOsslTLSContext::getCert()
             chain += cert;
         }
 
+        if (chain.isEmpty())
+            return;
         peercert = chain.primary();
+        if (!serv)
+            verifiedChain = chain;
 
 #ifdef Q_OS_MACOS
         code = chain.validate(trusted);

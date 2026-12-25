@@ -593,6 +593,7 @@ public:
         _ready.stop();
         release();
         _host.clear();
+        _allowed = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
         _nameMismatch = false;
         _alpn.clear();
         _input.clear();
@@ -637,18 +638,70 @@ public:
         }
         return list;
     }
-    bool canCompress() const override
-    {
-        return false;
-    }
     bool peerNameMismatch() const override { return _nameMismatch; }
-    bool supportsClientAlpn() const override
+    bool supportsFeature(TLSFeature feature) const override
     {
+        switch (feature) {
 #ifdef QCA_HAVE_SCHANNEL_ALPN
-        return !_datagram && QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows8_1;
-#else
-        return false;
+        case TLSFeature::ClientALPN:
+            return !_datagram && QOperatingSystemVersion::current() >= QOperatingSystemVersion::Windows8_1;
 #endif
+        case TLSFeature::ServerNameIndication:
+        case TLSFeature::ProtocolRange:
+        case TLSFeature::KeyingMaterialExporter:
+            return true;
+        default:
+            return TLSContext::supportsFeature(feature);
+        }
+    }
+    QList<TLS::Version> supportedVersions() const override
+    {
+        if (_datagram)
+            return {TLS::DTLS_v1_2};
+        QList<TLS::Version> versions {TLS::TLS_v1_2};
+        if (!supportedCipherSuites(TLS::TLS_v1_3).isEmpty())
+            versions.append(TLS::TLS_v1_3);
+        return versions;
+    }
+    bool setProtocolRange(TLS::Version minimum, TLS::Version maximum) override
+    {
+        const auto versions = supportedVersions();
+        if (minimum > maximum || !versions.contains(minimum) || !versions.contains(maximum))
+            return false;
+        if (!_datagram)
+            _allowed = (minimum == TLS::TLS_v1_2 ? SP_PROT_TLS1_2_CLIENT : 0)
+                | (maximum == TLS::TLS_v1_3 ? SP_PROT_TLS1_3_CLIENT : 0);
+        return true;
+    }
+    SecureArray exportKeyingMaterial(const QByteArray &label, const QByteArray &context, int length) const override
+    {
+        if (!_handshaken)
+            return {};
+        return exportMaterial(label, context, length);
+    }
+    SecureArray exportMaterial(QByteArray label, QByteArray context, int length) const
+    {
+        // Schannel has no separate use_context flag. Never conflate the two
+        // zero-length TLS 1.2 encodings.
+        if (length < 1 || length > 4096 || label.isEmpty() || label.size() > 249 || context.size() > 65535
+            || (_info.version != TLS::TLS_v1_3 && !context.isNull() && context.isEmpty()))
+            return {};
+        auto handle = _ctx;
+        SecPkgContext_KeyingMaterialInfo request {WORD(label.size() + 1), label.data(), WORD(context.size()),
+            context.isEmpty() ? nullptr : reinterpret_cast<PBYTE>(context.data()), DWORD(length)};
+        if (SetContextAttributesW(&handle, SECPKG_ATTR_KEYING_MATERIAL_INFO, &request, sizeof(request)) != SEC_E_OK)
+            return {};
+        SecPkgContext_KeyingMaterial exported {};
+        if (QueryContextAttributesW(&handle, SECPKG_ATTR_KEYING_MATERIAL, &exported) != SEC_E_OK)
+            return {};
+        SecureArray secret;
+        if (exported.pbKeyingMaterial) {
+            if (exported.cbKeyingMaterial == DWORD(length))
+                secret = copySecure(reinterpret_cast<const char *>(exported.pbKeyingMaterial), length);
+            secureWipe(exported.pbKeyingMaterial, exported.cbKeyingMaterial);
+            FreeContextBuffer(exported.pbKeyingMaterial);
+        }
+        return secret;
     }
     void setClientAlpn(const QByteArray &wireList) override
     {
@@ -677,10 +730,6 @@ public:
             return QByteArray(reinterpret_cast<const char *>(result.ProtocolId), result.ProtocolIdSize);
 #endif
         return {};
-    }
-    bool canSetHostName() const override
-    {
-        return true;
     }
     int maxSSF() const override
     {
@@ -717,9 +766,6 @@ public:
         _localCertificate = cert;
         _localKey         = key;
     }
-    void setSessionId(const TLSSessionContext &) override
-    {
-    }
     void shutdown() override
     {
         _closing = true;
@@ -747,7 +793,8 @@ public:
                 return;
             PCCERT_CONTEXT certificate = identity ? identity->certificate : nullptr;
             TLS_PARAMETERS params {};
-            params.grbitDisabledProtocols = SP_PROT_SSL2 | SP_PROT_SSL3 | SP_PROT_TLS1 | SP_PROT_TLS1_1;
+            params.grbitDisabledProtocols = SP_PROT_SSL2 | SP_PROT_SSL3 | SP_PROT_TLS1 | SP_PROT_TLS1_1
+                | ((SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT) & ~_allowed);
             SCH_CREDENTIALS creds {};
             creds.dwVersion      = SCH_CREDENTIALS_VERSION;
             creds.dwFlags        = SCH_CRED_NO_DEFAULT_CREDS | SCH_CRED_MANUAL_CRED_VALIDATION | SCH_USE_STRONG_CRYPTO;
@@ -767,6 +814,8 @@ public:
                                                           &expiry);
             _haveCred = status == SEC_E_OK;
             if (status == SEC_E_UNKNOWN_CREDENTIALS || status == SEC_E_UNSUPPORTED_FUNCTION) {
+                if (!(_allowed & SP_PROT_TLS1_2_CLIENT))
+                    return;
                 // Early Windows 10 lacks SCH_CREDENTIALS. Its legacy API can
                 // still provide TLS 1.2 without enabling older protocols.
                 SCHANNEL_CRED legacy {};
@@ -1298,20 +1347,7 @@ private:
         const int                        keyLength  = selected == 8 ? 32 : 16;
         const int                        saltLength = selected >= 7 ? 12 : 14;
         const int                        length     = 2 * (keyLength + saltLength);
-        char                             label[]    = "EXTRACTOR-dtls_srtp";
-        SecPkgContext_KeyingMaterialInfo request {sizeof(label), label, 0, nullptr, DWORD(length)};
-        if (SetContextAttributesW(&_ctx, SECPKG_ATTR_KEYING_MATERIAL_INFO, &request, sizeof(request)) != SEC_E_OK)
-            return false;
-        SecPkgContext_KeyingMaterial exported {};
-        if (QueryContextAttributesW(&_ctx, SECPKG_ATTR_KEYING_MATERIAL, &exported) != SEC_E_OK)
-            return false;
-        SecureArray secret;
-        if (exported.pbKeyingMaterial && exported.cbKeyingMaterial == DWORD(length))
-            secret = copySecure(reinterpret_cast<const char *>(exported.pbKeyingMaterial), length);
-        if (exported.pbKeyingMaterial) {
-            secureWipe(exported.pbKeyingMaterial, exported.cbKeyingMaterial);
-            FreeContextBuffer(exported.pbKeyingMaterial);
-        }
+        auto secret = exportMaterial(QByteArrayLiteral("EXTRACTOR-dtls_srtp"), {}, length);
         if (secret.isEmpty())
             return false;
         const int local = _server ? 1 : 0, remote = 1 - local;
@@ -1499,36 +1535,22 @@ private:
         if (connection.dwCipherStrength < ULONG(std::max(128, _minSSF)) || connection.dwCipherStrength > ULONG(_maxSSF))
             return false;
         if (_datagram ? !(connection.dwProtocol & SP_PROT_DTLS1_2)
-                      : !(connection.dwProtocol & (SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT)))
+                      : !(connection.dwProtocol & _allowed))
             return false;
         _info.version     = _datagram                         ? TLS::DTLS_v1_2
             : (connection.dwProtocol & SP_PROT_TLS1_3_CLIENT) ? TLS::TLS_v1_3
                                                               : TLS::TLS_v1_2;
+#ifdef QCA_HAVE_SCHANNEL_SESSION_INFO
+        SecPkgContext_SessionInfo session {};
+        if (!_datagram && QueryContextAttributesW(&_ctx, SECPKG_ATTR_SESSION_INFO, &session) == SEC_E_OK)
+            _info.resumed = (session.dwFlags & SSL_SESSION_RECONNECT) != 0;
+#endif
         _info.cipherSuite = QString::fromWCharArray(cipher.szCipherSuite);
         _info.cipherBits = _info.cipherMaxBits = int(connection.dwCipherStrength);
         if (!_suites.isEmpty() && !_suites.contains(_info.cipherSuite))
             return false;
-        if (_info.version == TLS::TLS_v1_3) {
-            // RFC 9266: 32 bytes with an empty context and this exact label.
-            char                             label[] = "EXPORTER-Channel-Binding";
-            SecPkgContext_KeyingMaterialInfo request {};
-            request.cbLabel          = sizeof(label);
-            request.pszLabel         = label;
-            request.cbKeyingMaterial = 32;
-            if (SetContextAttributesW(&_ctx, SECPKG_ATTR_KEYING_MATERIAL_INFO, &request, sizeof(request)) == SEC_E_OK) {
-                SecPkgContext_KeyingMaterial material {};
-                if (QueryContextAttributesW(&_ctx, SECPKG_ATTR_KEYING_MATERIAL, &material) == SEC_E_OK) {
-                    if (material.cbKeyingMaterial == 32 && material.pbKeyingMaterial) {
-                        _exporter.resize(32);
-                        std::memcpy(_exporter.data(), material.pbKeyingMaterial, 32);
-                    }
-                    if (material.pbKeyingMaterial) {
-                        secureWipe(material.pbKeyingMaterial, material.cbKeyingMaterial);
-                        FreeContextBuffer(material.pbKeyingMaterial);
-                    }
-                }
-            }
-        }
+        if (_info.version == TLS::TLS_v1_3)
+            _exporter = exportMaterial(QByteArrayLiteral("EXPORTER-Channel-Binding"), {}, 32);
         PCCERT_CONTEXT cert = nullptr;
         if (QueryContextAttributesW(&_ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &cert) != SEC_E_OK)
             return false;
@@ -1637,6 +1659,7 @@ private:
         }
         return true;
     }
+    DWORD                     _allowed = SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT;
     const bool                _datagram;
     QTimer                    _retransmit;
     QElapsedTimer             _handshakeTime, _duplicateReply;

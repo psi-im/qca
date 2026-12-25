@@ -21,6 +21,8 @@
 
 #include "qca_securelayer.h"
 
+#include <algorithm>
+
 #include "qca_safeobj.h"
 #include "qca_safetimer.h"
 #include "qcaprovider.h"
@@ -259,6 +261,7 @@ public:
             ReadyRead,
             ReadyReadOutgoing,
             Handshaken,
+            Ticket,
             Close,
             CheckPeerCertificate,
             CertificateRequested,
@@ -296,7 +299,9 @@ public:
     bool                          tryCompress;
     int                           packet_mtu;
     QList<CertificateInfoOrdered> issuerList;
-    TLSSession                    session;
+    TLSSession                    session, requestedSession;
+    QList<TLS::Version>           range;
+    QStringList                   groups;
 
     // session
     State                   state;
@@ -401,6 +406,7 @@ public:
         packet_out_pending = 0;
 
         if (resetMode >= ResetSessionAndData) {
+            session      = TLSSession();
             peerCert     = CertificateChain();
             peerValidity = ErrorValidityUnknown;
             hostMismatch = false;
@@ -432,7 +438,9 @@ public:
             tryCompress = false;
             packet_mtu  = -1;
             issuerList.clear();
-            session = TLSSession();
+            requestedSession = TLSSession();
+            range.clear();
+            groups.clear();
         }
     }
 
@@ -448,15 +456,18 @@ public:
         server = serverMode;
 
         c->setup(serverMode, host, tryCompress);
-        if (!serverMode && !applicationProtocols.isEmpty()) {
-            if (!c->supportsClientAlpn()) {
-                errorCode = TLS::ErrorInit;
-                actionQueue += Action(Action::InitError);
-                actionTrigger.start();
-                return;
-            }
-            c->setClientAlpn(applicationProtocols);
+        const auto offer = requestedSession;
+        requestedSession = TLSSession();
+        if ((!range.isEmpty() && !c->setProtocolRange(range.first(), range.last()))
+            || (!groups.isEmpty() && !c->setGroups(groups))
+            || (!serverMode && !applicationProtocols.isEmpty() && !c->supportsFeature(TLSFeature::ClientALPN))) {
+            errorCode = TLS::ErrorInit;
+            actionQueue += Action(Action::InitError);
+            actionTrigger.start();
+            return;
         }
+        if (!serverMode && !applicationProtocols.isEmpty())
+            c->setClientAlpn(applicationProtocols);
 
         if (con_ssfMode)
             c->setConstraints(con_minSSF, con_maxSSF);
@@ -468,10 +479,9 @@ public:
         c->setSRTPProfiles(srtpProfiles);
         if (serverMode)
             c->setIssuerList(issuerList);
-        if (!session.isNull()) {
-            TLSSessionContext *sc = static_cast<TLSSessionContext *>(session.context());
-            c->setSessionId(*sc);
-        }
+        if (!serverMode && !offer.isNull() && offer.provider() == c->provider()
+            && c->supportsFeature(TLSFeature::SessionResumption))
+            c->setSessionId(*static_cast<const TLSSessionContext *>(offer.context()));
         c->setMTU(packet_mtu);
 
         QCA_logTextMessage(QStringLiteral("tls[%1]: c->start()").arg(q->objectName()), Logger::Information);
@@ -499,6 +509,16 @@ public:
 
         blocked = false;
         update();
+    }
+
+    void collectTicket()
+    {
+        if (!server && c->supportsFeature(TLSFeature::SessionResumption)) {
+            if (auto *ticket = c->takeSession()) {
+                session.change(ticket);
+                actionQueue += Action(Action::Ticket);
+            }
+        }
     }
 
     void processNextAction()
@@ -541,6 +561,8 @@ public:
                 blocked = true;
                 emit q->handshaken();
             }
+        } else if (a.type == Action::Ticket) {
+            emit q->sessionTicketReceived();
         } else if (a.type == Action::Close) {
             unprocessed = c->unprocessed();
             reset(ResetSession);
@@ -754,12 +776,8 @@ public:
 
             if (r == TLSContext::Success) {
                 sessionInfo = c->sessionInfo();
-                if (sessionInfo.id) {
-                    TLSSessionContext *sc = static_cast<TLSSessionContext *>(sessionInfo.id->clone());
-                    session.change(sc);
-                }
-
                 actionQueue += Action(Action::Handshaken);
+                collectTicket();
             } else if (r == TLSContext::Continue && mode == Datagram && !packet_from_net.isEmpty()) {
                 need_update = true; // pass more data from from network to tls. (is it valid for tcp?)
             }
@@ -768,6 +786,7 @@ public:
             return;
         } else // Connected
         {
+            collectTicket();
             QByteArray c_to_app;
             bool       has_to_app = false;
             if (mode == TLS::Stream) {
@@ -1002,17 +1021,77 @@ void TLS::setIssuerList(const QList<CertificateInfoOrdered> &issuers)
 
 void TLS::setSession(const TLSSession &session)
 {
-    d->session = session;
+    d->requestedSession = session;
+}
+
+bool TLS::supportsFeature(TLSFeature feature) const
+{
+    return d->c && d->c->supportsFeature(feature);
+}
+
+QList<TLS::Version> TLS::supportedVersions() const
+{
+    return d->c ? d->c->supportedVersions() : QList<Version>();
+}
+
+bool TLS::setProtocolRange(Version minimum, Version maximum)
+{
+    if (d->state != Private::Inactive || !supportsFeature(TLSFeature::ProtocolRange))
+        return false;
+    const auto versions = supportedVersions();
+    if (minimum > maximum || !versions.contains(minimum) || !versions.contains(maximum))
+        return false;
+    d->range = {minimum, maximum};
+    return true;
+}
+
+QStringList TLS::supportedGroups() const
+{
+    return d->c ? d->c->supportedGroups() : QStringList();
+}
+
+bool TLS::setGroups(const QStringList &groups)
+{
+    if (d->state != Private::Inactive || !supportsFeature(TLSFeature::NamedGroups) || groups.size() > 128)
+        return false;
+    const auto available = supportedGroups();
+    QStringList checked;
+    for (const auto &group : groups) {
+        const auto match = std::find_if(available.cbegin(), available.cend(), [&](const QString &candidate) {
+            return candidate.compare(group, Qt::CaseInsensitive) == 0;
+        });
+        if (match == available.cend() || checked.contains(*match))
+            return false;
+        checked.append(*match);
+    }
+    d->groups = checked;
+    return true;
+}
+
+QString TLS::negotiatedGroup() const { return d->sessionInfo.negotiatedGroup; }
+QString TLS::peerSignatureAlgorithm() const { return d->sessionInfo.peerSignatureAlgorithm; }
+bool TLS::sessionResumed() const { return d->sessionInfo.resumed; }
+
+SecureArray TLS::exportKeyingMaterial(const QByteArray &label, const QByteArray &context, int length) const
+{
+    if (!isHandshaken() || !supportsFeature(TLSFeature::KeyingMaterialExporter)
+        || length < 1 || length > 4096 || context.size() > 65535 || label.size() > 249
+        || !label.startsWith("EXPORTER-") || label.size() == 9 || label.startsWith("EXPORTER-Channel-Binding"))
+        return {};
+    for (const auto ch : label)
+        if (ch < 0x20 || ch > 0x7e)
+            return {};
+    return d->c->exportKeyingMaterial(label, context, length);
 }
 
 bool TLS::canCompress() const
 {
-    return d->c && d->c->canCompress();
+    return supportsFeature(TLSFeature::Compression);
 }
 
 bool TLS::setApplicationProtocols(const QList<QByteArray> &protocols)
 {
-    if (d->mode != Stream || !d->c || !d->c->supportsClientAlpn())
+    if (d->mode != Stream || !supportsFeature(TLSFeature::ClientALPN))
         return false;
     QByteArray wire;
     for (const auto &name : protocols) {
@@ -1032,7 +1111,7 @@ QByteArray TLS::negotiatedApplicationProtocol() const
 
 bool TLS::canSetHostName() const
 {
-    return d->c && d->c->canSetHostName();
+    return supportsFeature(TLSFeature::ServerNameIndication);
 }
 
 QString TLS::hostName() const

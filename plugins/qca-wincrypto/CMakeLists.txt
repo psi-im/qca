@@ -23,6 +23,19 @@ if(WIN32)
         + SecApplicationProtocolNegotiationStatus_Success;
     }
   " QCA_HAVE_SCHANNEL_ALPN)
+  check_cxx_source_compiles("
+    #include <windows.h>
+    #define SECURITY_WIN32
+    #include <security.h>
+    #include <schannel.h>
+    int main() {
+      SecPkgContext_SessionInfo session = {};
+      return (session.dwFlags & SSL_SESSION_RECONNECT) + SECPKG_ATTR_SESSION_INFO;
+    }
+  " QCA_HAVE_SCHANNEL_SESSION_INFO)
+  if(QCA_HAVE_SCHANNEL_SESSION_INFO)
+    target_compile_definitions(qca-wincrypto PRIVATE QCA_HAVE_SCHANNEL_SESSION_INFO)
+  endif()
   if(QCA_HAVE_SCHANNEL_ALPN)
     target_compile_definitions(qca-wincrypto PRIVATE QCA_HAVE_SCHANNEL_ALPN)
   endif()

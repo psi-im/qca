@@ -2336,11 +2336,9 @@ public:
         */
         int cipherMaxBits;
 
-        /**
-           Pointer to the id of this TLS session, for use with
-           resuming
-        */
-        TLSSessionContext *id;
+        QString negotiatedGroup;        ///< Key exchange group if reported
+        QString peerSignatureAlgorithm; ///< Peer handshake signature if reported
+        bool    resumed = false;         ///< Actual handshake result
     };
 
     /**
@@ -2377,16 +2375,6 @@ public:
        \param version the version of TLS to search for
     */
     virtual QStringList supportedCipherSuites(const TLS::Version &version) const = 0;
-
-    /**
-       Returns true if the provider supports compression
-    */
-    virtual bool canCompress() const = 0;
-
-    /**
-       Returns true if the provider supports server name indication
-    */
-    virtual bool canSetHostName() const = 0;
 
     /**
        Returns the maximum SSF supported by this provider
@@ -2466,7 +2454,7 @@ public:
 
        \param id the session identification
     */
-    virtual void setSessionId(const TLSSessionContext &id) = 0;
+    virtual void setSessionId(const TLSSessionContext &id) { Q_UNUSED(id); }
 
     /**
        Sets the session to the shutdown state.
@@ -2692,13 +2680,20 @@ public:
         return TLS::SRTPKeyingMaterial();
     }
 
-    /**
-       Returns true if this provider supports client ALPN for stream TLS.
-    */
-    virtual bool supportsClientAlpn() const
+    /** Optional operations for this transport. */
+    virtual bool supportsFeature(TLSFeature feature) const
     {
-        return false;
+        return feature == TLSFeature::SRTP && !supportedSRTPProfiles().isEmpty();
     }
+
+    virtual QList<TLS::Version> supportedVersions() const { return {}; }
+    virtual bool setProtocolRange(TLS::Version, TLS::Version) { return false; }
+    virtual QStringList supportedGroups() const { return {}; }
+    virtual bool setGroups(const QStringList &) { return false; }
+    /** Transfer ownership of the latest pending session, once per ticket batch. */
+    virtual TLSSessionContext *takeSession() { return nullptr; }
+    /** A null context and an explicitly empty context differ under TLS 1.2. */
+    virtual SecureArray exportKeyingMaterial(const QByteArray &, const QByteArray &, int) const { return {}; }
 
     /**
        Store the RFC 7301 offer for the next client handshake and clear it on

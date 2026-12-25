@@ -21,6 +21,39 @@ QCA3 also provides provider-independent Argon2id password-based key derivation, 
 
 DTLS-SRTP exports keying material; SRTP/SRTCP packet protection, ICE and SCTP are outside QCA's scope. The available operations depend on the provider, platform and version. Applications should query QCA capabilities at runtime and handle unsupported operations explicitly. See the [Windows provider audit](docs/wincrypto-audit.md) and [native DH limitations](plugins/qca-wincrypto/DH.md).
 
+## TLS provider capabilities
+
+Query `TLS::supportsFeature(TLSFeature::…)` on the actual stream or datagram object.
+Check configuration results before connecting. Changes to the provider ABI require
+rebuilding TLS plugins together with QCA.
+
+| Operation | OpenSSL provider | Windows Schannel |
+| --- | --- | --- |
+| Explicit protocol range | TLS 1.2–1.3 where available, DTLS 1.2 | TLS 1.2–1.3 subject to system policy, DTLS 1.2 |
+| Stream group selection | Native groups, including hybrid groups when available | System policy |
+| Negotiated group and peer handshake signature | Reported separately when supported by the SDK | Unavailable |
+| Explicit client session tickets | Stream TLS on builds with session duplication and resumability checks | OS-managed caching only |
+| Keying material exporter | TLS and DTLS | Native keying material attributes where available |
+
+An empty group policy preserves backend defaults. The group list identifies
+implemented names, subject to protocol and security policy. Older backends
+expose a probed subset. A hybrid key exchange says nothing about the certificate
+signature. Missing handshake metadata is returned as an empty string.
+
+For stream resumption, listen for `sessionTicketReceived()` even after the
+handshake. Keep only the latest opaque `session()` per authenticated service
+and account. Pass it to `setSession()` before reconnecting. The OpenSSL
+provider checks the service name, ALPN offer, configured groups and certificate
+chain against the current trust store. Client-certificate connections use a
+full handshake. Check `sessionResumed()` and authenticate the peer on every
+connection. No early data or persistent ticket storage is enabled.
+
+Use `exportKeyingMaterial()` after authenticating the peer with a distinct
+application label beginning with `EXPORTER-` and an output size of 1–4096 bytes.
+Use `channelBinding()` and `srtpKeyingMaterial()` for those specific protocols.
+A null context omits the TLS 1.2 context. Schannel cannot represent a distinct
+explicitly empty TLS 1.2 context and returns an empty result for that request.
+
 ## Platforms — one Qt crypto API, from desktop to mobile
 
 QCA3 brings a common C++ cryptographic API to a broad range of operating systems, with native cryptographic backends where available. Build from source or use the published packages and SDKs.
