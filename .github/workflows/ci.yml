@@ -45,17 +45,7 @@ jobs:
     uses: ./.github/workflows/deps-cyrus-sasl.yml
     with:
       include_android_x86: false
-      include_macos_arm64: false
-    permissions:
-      contents: write
-
-  # Publish ARM64 OpenSSL independently. Routine QCA tests require only the
-  # Intel dependency; a separate architecture must not block Android/desktop.
-  ensure_macos_arm64_openssl:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    uses: ./.github/workflows/deps-macos-openssl.yml
-    with:
-      architecture: arm64
+      include_macos_arm64: true
     permissions:
       contents: write
 
@@ -76,7 +66,7 @@ jobs:
           MACOS_TAG: ${{ steps.dependency_lock.outputs.cyrus_macos_tag }}
         run: |
           set -euo pipefail
-          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" false false "$WINDOWS_TAG" "$MACOS_TAG")
+          status=$(bash .github/scripts/cyrus-bundle-status.sh "$CYRUS_TAG" false true "$WINDOWS_TAG" "$MACOS_TAG")
           echo "$status"
           if ! jq -e '.release_exists and (.missing | length == 0)' <<< "$status" >/dev/null; then
             echo "::error::Required Cyrus SASL dependency bundles are missing. Run CI on a trusted branch to bootstrap them."
@@ -293,145 +283,25 @@ jobs:
   desktop:
     if: always() && needs.cyrus_ready.result == 'success'
     needs: cyrus_ready
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows-x64
-          - os: macos-15-intel
-            platform: macos-x86_64
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: Load locked Qt6 SDK version
-        id: dependency_lock
-        uses: ./.github/actions/load-dependency-lock
-      - uses: ./.github/actions/build-qca-desktop
+      - uses: ./.github/actions/test-desktop
         with:
-          qt-version: ${{ steps.dependency_lock.outputs.qt_version }}
-          platform: ${{ matrix.platform }}
-          cyrus-version: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_version || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_version || env.CYRUS_VERSION }}
-          cyrus-revision: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_revision || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_revision || env.CYRUS_REVISION }}
-          cyrus-tag: ${{ matrix.platform == 'windows-x64' && steps.dependency_lock.outputs.cyrus_windows_tag || startsWith(matrix.platform, 'macos-') && steps.dependency_lock.outputs.cyrus_macos_tag || env.CYRUS_TAG }}
-          install-prefix: ${{ github.workspace }}/sdk
-      - name: Verify required plugins were built
-        shell: bash
-        run: |
-          test -n "$(find build -type f -name '*qca-ossl*' -print -quit)"
-          test -n "$(find build -type f -name '*qca-cyrus-sasl*' -print -quit)"
-          if [ "$RUNNER_OS" = Windows ]; then
-            test -n "$(find build -type f -name '*qca-wincrypto*' -print -quit)"
-            test -n "$(find build -type f -name '*qca-wingss*' -print -quit)"
-          fi
-      - name: Verify SCRAM exchanges with the bundled Cyrus library
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -S . -B build -DBUILD_TESTS=ON
-          cmake --build build --config Release --target kdfunittest saslchannelbindingunittest
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            export PATH="$(cygpath -u "$QT_ROOT_DIR")/bin:$PWD/build/bin/Release:$PWD/build/lib/Release:$PWD/sdk/bin:$PATH"
-            # Visual Studio places modules in crypto/Release; QCA searches
-            # crypto directly. Exercise only the native crypto and SASL modules.
-            cp build/lib/qca3-qt6/crypto/Release/qca-{wincrypto,cyrus-sasl,wingss}.dll build/lib/qca3-qt6/crypto/
-            cmake --build build --config Release --target wingssunit wingssproviderunit
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib:${DYLD_FRAMEWORK_PATH:-}"
-            export DYLD_LIBRARY_PATH="$PWD/build/lib:$OPENSSL_ROOT_DIR/lib:${DYLD_LIBRARY_PATH:-}"
-          fi
-          export QT_FORCE_STDERR_LOGGING=1
-          if ! ctest --test-dir build -C Release -R '^(KeyDerivationFunction|SaslChannelBinding|WinGss\..*)$' -V | tee sasl-tests.log; then
-            if [[ "$RUNNER_OS" == macOS ]]; then
-              # Preserve the failing test status and collect the teardown stack.
-              for binary in kdfunittest saslchannelbindingunittest; do
-                exe="$(find "$PWD/build" -type f -name "$binary" -print -quit)"
-                if [[ -n "$exe" ]]; then
-                  # LLDB is a system executable: DYLD_* may be stripped by SIP.
-                  # Set the inferior's environment explicitly, including CTest's
-                  # plugin path, or these tests silently skip the crypto providers.
-                  (
-                    cd "$GITHUB_WORKSPACE/build/bin"
-                    lldb --batch \
-                      -o "settings set target.disable-aslr false" \
-                      -o "settings set target.env-vars QCA_PLUGIN_PATH=$GITHUB_WORKSPACE/build/lib/qca3-qt6 DYLD_FRAMEWORK_PATH=$QT_ROOT_DIR/lib DYLD_LIBRARY_PATH=$GITHUB_WORKSPACE/build/lib:$OPENSSL_ROOT_DIR/lib QT_FORCE_STDERR_LOGGING=1" \
-                      -o run -k "thread backtrace all" -k "image list" -- "$exe"
-                  ) || true
-                fi
-              done
-            fi
-            exit 1
-          fi
-          # Optional-provider tests normally skip missing mechanisms. These
-          # bundles promise SCRAM, so require actual successful exchanges.
-          for row in sha1-plus sha256-plus sha384-plus sha512-plus sha256-plus-interactive sha256-plus-bad-signature; do
-            grep -F "PASS   : SaslChannelBindingUnitTest::completeClient($row)" sasl-tests.log
-            if [[ "$RUNNER_OS" == Windows ]]; then
-              grep -F "PASS   : SaslChannelBindingUnitTest::completeClient(wingss-$row)" sasl-tests.log
-            fi
-          done
-      - name: Install and relocate SDK
-        shell: bash
-        run: |
-          cmake --install build --config Release
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            bash .github/scripts/stage-macos-openssl-runtime.sh "$OPENSSL_ROOT_DIR" "$PWD/sdk" install_name_tool
-            while IFS= read -r -d '' binary; do
-              if [[ "$(file -b "$binary")" == *Mach-O* ]]; then
-                codesign --force --sign - "$binary"
-              fi
-            done < <(find sdk -type f -print0)
-            python3 .github/scripts/verify-macos-target.py --shared-openssl "$(uname -m)" "$MACOSX_DEPLOYMENT_TARGET" sdk
-          fi
-          mv sdk relocated-sdk
-      - name: Prepare relocated SDK consumer
-        shell: bash
-        run: |
-          mkdir consumer
-          cat > consumer/CMakeLists.txt <<'CMAKE'
-          cmake_minimum_required(VERSION 3.16)
-          project(qca_consumer LANGUAGES CXX)
-          find_package(Qca3-qt6 CONFIG REQUIRED)
-          add_executable(qca-consumer main.cpp)
-          target_link_libraries(qca-consumer PRIVATE Qca3::Qca)
-          CMAKE
-          cat > consumer/main.cpp <<'CPP'
-          #include <QtCrypto>
-          int main() { QCA::Initializer init; return 0; }
-          CPP
-      - name: Compile and run relocated SDK consumer on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $qcaDir = Join-Path $pwd 'relocated-sdk\lib\cmake\Qca3-qt6'
-          cmake -S consumer -B consumer-build `
-            "-DQca3-qt6_DIR=$qcaDir" `
-            "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build consumer-build --config Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PATH = "$pwd\relocated-sdk\bin;$env:QT_ROOT_DIR\bin;$env:PATH"
-          & "$pwd\consumer-build\Release\qca-consumer.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compile and run relocated SDK consumer on macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          cmake -S consumer -B consumer-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DQca3-qt6_DIR=$PWD/relocated-sdk/lib/cmake/Qca3-qt6" \
-            "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
-          cmake --build consumer-build
-          DYLD_LIBRARY_PATH="$PWD/relocated-sdk/lib:${DYLD_LIBRARY_PATH:-}" ./consumer-build/qca-consumer
-      - name: Verify QCA and QtNetwork share the bundled OpenSSL runtime
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          OPENSSL_VERSION: ${{ steps.dependency_lock.outputs.macos_openssl_version }}
-        run: |
-          bash .github/scripts/test-macos-sdk-tls.sh relocated-sdk "$OPENSSL_VERSION" "$MACOSX_DEPLOYMENT_TARGET"
+          platform: windows-x64
+
+  macos-sdk:
+    if: always() && needs.cyrus_ready.result == 'success'
+    needs: cyrus_ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/build-qca-osxcross
 
   android:
     if: always() && needs.cyrus_ready.result == 'success'

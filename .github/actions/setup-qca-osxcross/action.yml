@@ -1,0 +1,16 @@
+name: Set up QCA macOS cross builds
+description: Select the shared osxcross image for the locked Qt version
+outputs:
+  image:
+    description: Local Docker image
+    value: ${{ steps.setup.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - id: lock
+      uses: ./.github/actions/load-dependency-lock
+    - id: setup
+      uses: Ri0n/ci-toolkit/actions/setup-osxcross@37263322b71b7c4ca030449787b9154101c40a2b
+      with:
+        qt-version: ${{ steps.lock.outputs.qt_version }}
+        qt-modules: ''

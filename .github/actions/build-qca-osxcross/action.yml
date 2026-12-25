@@ -35,10 +35,7 @@ runs:
         done
     - name: Set up shared Qt and osxcross image
       id: image
-      uses: Ri0n/ci-toolkit/actions/setup-osxcross@7f8547215f2aa88d8c6bdd8d09b6f8db130a98bc
-      with:
-        qt-version: ${{ steps.lock.outputs.qt_version }}
-        qt-modules: ''
+      uses: ./.github/actions/setup-qca-osxcross
     - name: Cross-build macOS x86_64 and arm64 SDKs
       env:
         IMAGE: ${{ steps.image.outputs.image }}
@@ -48,9 +45,7 @@ runs:
         failed=0
         for arch in x86_64 arm64; do
           echo "::group::macOS $arch"
-          if ! docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
-              -v "$PWD:/src" -w /src "$IMAGE" \
-              bash .github/osxcross/build.sh "$arch"; then
+          if ! bash .github/osxcross/run.sh .github/osxcross/build.sh "$arch"; then
             echo "::error::Cross-build failed for $arch"
             failed=1
           fi
