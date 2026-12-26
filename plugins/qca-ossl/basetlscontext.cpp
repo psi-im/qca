@@ -787,11 +787,14 @@ bool BaseOsslTLSContext::checkEch(bool connected)
         return false;
     char *inner = nullptr, *outer = nullptr;
     const int status = SSL_ech_get1_status(ssl, &inner, &outer);
-    auto *leaf = SSL_get0_peer_certificate(ssl);
+    // OpenSSL switches the verification target to the public name on
+    // rejection. Confirm which identity the verified chain authenticated.
     const QByteArray host = QUrl::toAce(targetHostName);
     const char *expected = connected ? host.constData() : outer;
-    const bool verified = leaf && expected && *expected && SSL_get_verify_result(ssl) == X509_V_OK
-        && X509_check_host(leaf, expected, 0, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
+    const char *reference = X509_VERIFY_PARAM_get0_host(SSL_get0_param(ssl), 0);
+    const bool verified = expected && *expected && *expected != '.' && reference
+        && qstricmp(reference, expected) == 0 && SSL_get_verify_result(ssl) == X509_V_OK
+        && SSL_get0_peername(ssl) != nullptr;
     OPENSSL_free(inner);
     OPENSSL_free(outer);
     if (!verified)
@@ -1593,7 +1596,7 @@ bool BaseOsslTLSContext::init()
 #ifdef HAVE_OPENSSL_ECH
     if (!echConfig.isEmpty()) {
         const auto host = QUrl::toAce(targetHostName);
-        if (host.isEmpty() || host.contains(char(0)) || SSL_get_max_proto_version(ssl) == TLS1_2_VERSION
+        if (host.isEmpty() || host.startsWith('.') || host.contains(char(0)) || SSL_get_max_proto_version(ssl) == TLS1_2_VERSION
             || SSL_set_min_proto_version(ssl, TLS1_3_VERSION) != 1
             || SSL_set1_ech_config_list(ssl, reinterpret_cast<const unsigned char *>(echConfig.constData()),
                                         size_t(echConfig.size())) != 1)
@@ -1604,8 +1607,9 @@ bool BaseOsslTLSContext::init()
                                                                           OSSL_ECHSTORE_free);
         int entries = 0;
         if (!store || OSSL_ECHSTORE_num_entries(store.get(), &entries) != 1 || entries < 1
-            || SSL_set1_host(ssl, host.constData()) != 1)
+            || SSL_set1_dnsname(ssl, host.constData()) != 1)
             return false;
+        SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
         SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
     }
 #endif

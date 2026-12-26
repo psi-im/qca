@@ -135,7 +135,7 @@ jobs:
           grep -q '^HAVE_OPENSSL_ECH:INTERNAL=1' build/CMakeCache.txt
           grep -q '^HAVE_OPENSSL_DTLS13:INTERNAL=1' build/CMakeCache.txt
           cmake --build build --parallel 4 --target qca-ossl tlsunittest dtlssrtpunittest
-          QCA_REQUIRE_DTLS13=1 ctest --test-dir build --output-on-failure --no-tests=error -R '^(TransportLayerSecurity|DTLSSRTP)$'
+          QCA_REQUIRE_DTLS13=1 ctest --test-dir build --verbose --no-tests=error -R '^(TransportLayerSecurity|DTLSSRTP)$'
 
   linux:
     runs-on: ubuntu-24.04
