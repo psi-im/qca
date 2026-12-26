@@ -185,6 +185,21 @@ void TLSUnitTest::encryptedHello()
     const auto wrongOuter = generate("unrelated.qca.test", false);
     QVERIFY(!current.isEmpty() && !stale.isEmpty() && !wrongOuter.isEmpty());
     QVERIFY(SSL_CTX_set1_echstore(ctx.get(), server.get()));
+    for (bool incompatible : {false, true}) {
+        QCA::TLS client(nullptr, provider);
+        QSignalSpy errors(&client, &QCA::TLS::error);
+        QSignalSpy output(&client, &QCA::TLS::readyReadOutgoing);
+        if (incompatible)
+            QVERIFY(client.setProtocolRange(QCA::TLS::TLS_v1_2, QCA::TLS::TLS_v1_2));
+        auto config = current;
+        if (!incompatible)
+            config[2] = char(0x7f); // No supported configuration version
+        QVERIFY(client.setEchConfigList(config));
+        client.startClient(host);
+        QTRY_COMPARE(errors.size(), 1);
+        QVERIFY(output.isEmpty());
+        QVERIFY(client.echRetryConfigs().isEmpty());
+    }
     QByteArray retry;
     enum Pass { Accept, Reject, Retry, BadOuter, NoTrust, BadInner };
     for (int pass = Accept; pass <= BadInner; ++pass) {
@@ -464,7 +479,9 @@ void TLSUnitTest::stapling()
         std::unique_ptr<OCSP_BASICRESP, decltype(&OCSP_BASICRESP_free)> basic(OCSP_BASICRESP_new(),
                                                                               OCSP_BASICRESP_free);
         std::unique_ptr<OCSP_CERTID, decltype(&OCSP_CERTID_free)>       id(
-            OCSP_cert_to_id(EVP_sha256(), wrong ? issuer.get() : leaf.get(), issuer.get()), OCSP_CERTID_free);
+            // Keep the serial and issuer name so servers that preselect by
+            // those fields still deliver the mismatched issuer key hash.
+            OCSP_cert_to_id(EVP_sha256(), leaf.get(), wrong ? leaf.get() : issuer.get()), OCSP_CERTID_free);
         std::unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)> start(X509_gmtime_adj(nullptr, -1800), ASN1_TIME_free);
         std::unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)> end(X509_gmtime_adj(nullptr, stale ? -900 : 900),
                                                                   ASN1_TIME_free);
@@ -515,7 +532,13 @@ void TLSUnitTest::stapling()
         check(Policy::Required, {}, Status::Missing, false);
         check(Policy::Required, good, Status::Good, true);
         check(Policy::IfPresent, tampered, Status::Invalid, false);
-        check(Policy::Required, good + "x", Status::Invalid, false);
+        server.reset();
+        server.setCertificate(QCA::CertificateChain(cert), key);
+        QVERIFY(server.setOcspResponse(good + "x"));
+        QSignalSpy malformed(&server, &QCA::TLS::error);
+        server.startServer();
+        QTRY_COMPARE(malformed.size(), 1);
+        QCOMPARE(server.errorCode(), QCA::TLS::ErrorInit);
         check(Policy::Required, make(V_OCSP_CERTSTATUS_GOOD, false, true), Status::Invalid, false);
         check(Policy::Required, make(V_OCSP_CERTSTATUS_GOOD, true, false), Status::Stale, false);
         check(Policy::IfPresent, make(V_OCSP_CERTSTATUS_REVOKED, false, false), Status::Revoked, false);

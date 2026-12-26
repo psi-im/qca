@@ -174,7 +174,7 @@ void OsslDTLSContext::update(const QByteArray &from_net, const QByteArray &from_
     struct timeval delay {};
     if (ssl && result_result != Error && DTLSv1_get_timeout(ssl, &delay) == 1) {
         const qint64 ms = qint64(delay.tv_sec) * 1000 + (delay.tv_usec + 999) / 1000;
-        deadline->start(int(qBound<qint64>(1, ms, 2147483647)));
+        deadline->start(int(qBound(qint64(1), ms, qint64(2147483647))));
     }
 
     // A failed handshake resets the provider to Idle. The outstanding

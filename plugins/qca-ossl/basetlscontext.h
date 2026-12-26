@@ -54,9 +54,10 @@ public:
     QStringList groups;
 };
 
-class BaseOsslTLSContext : public TLSContext
+class BaseOsslTLSContext : public TLSContext, public QCA::ClientEchContext
 {
     Q_OBJECT
+    Q_INTERFACES(QCA::ClientEchContext)
 public:
     enum
     {

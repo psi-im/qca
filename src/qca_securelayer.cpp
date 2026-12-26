@@ -473,13 +473,14 @@ public:
         server = serverMode;
 
         c->setup(serverMode, host, tryCompress);
+        auto *ech = echConfig.isEmpty() ? nullptr : qobject_cast<ClientEchContext *>(c);
         const auto offer = requestedSession;
         requestedSession = TLSSession();
         if ((!range.isEmpty() && !c->setProtocolRange(range.first(), range.last())) ||
             (!groups.isEmpty() && !c->setGroups(groups)) ||
             (serverMode && !serverProtocols.isEmpty() && !c->setServerAlpn(serverProtocols, alpnPolicy)) ||
             (serverMode && !staple.isEmpty() && !c->setOcspResponse(staple)) ||
-            (!serverMode && !echConfig.isEmpty() && (host.isEmpty() || !c->setEchConfigList(echConfig))) ||
+            (!serverMode && !echConfig.isEmpty() && (!ech || host.isEmpty() || !ech->setEchConfigList(echConfig))) ||
             (!serverMode && ocspPolicy != OcspPolicy::Disabled && !c->setOcspPolicy(ocspPolicy)) ||
             (!serverMode && !applicationProtocols.isEmpty() && !c->supportsFeature(TLSFeature::ClientALPN))) {
             errorCode = TLS::ErrorInit;
@@ -729,7 +730,7 @@ public:
         if (state == Handshaking && !server && !echConfig.isEmpty()) {
             acceptedEch = r == TLSContext::Success;
             if (r == TLSContext::Error)
-                echRetry = c->echRetryConfigs();
+                echRetry = qobject_cast<ClientEchContext *>(c)->echRetryConfigs();
         }
         if (state == Handshaking && !server && ocspPolicy != OcspPolicy::Disabled) {
             ocspResult = c->ocspStatus();
@@ -1157,7 +1158,8 @@ bool TLS::setServerApplicationProtocols(const QList<QByteArray> &protocols, Alpn
 
 bool TLS::setEchConfigList(const QByteArray &config)
 {
-    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ClientECH))
+    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ClientECH)
+        || !qobject_cast<ClientEchContext *>(d->c))
         return false;
     if (!config.isEmpty()) {
         if (config.size() < 6 || config.size() > 65535)

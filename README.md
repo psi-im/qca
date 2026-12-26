@@ -32,7 +32,9 @@ is now `com.affinix.qca.Plugin/3.0` so older binaries are rejected before loadin
 | --- | --- | --- |
 | Server ALPN | Stream TLS with native ALPN selection | Unavailable |
 | Client and server OCSP stapling | Stream TLS with the native OCSP verification API | Unavailable |
-| Explicit protocol range | TLS 1.2–1.3 where available, DTLS 1.2 | TLS 1.2–1.3 subject to system policy, DTLS 1.2 |
+| Client Encrypted Client Hello | Native OpenSSL ECH API (4.0 or later with ECH enabled) | Unavailable |
+| DTLS Connection ID | Unavailable | Unavailable |
+| Explicit protocol range | TLS 1.2–1.3 and DTLS 1.2–1.3 where available | TLS 1.2–1.3 subject to system policy, DTLS 1.2 |
 | Stream group selection | Native groups, including hybrid groups when available | System policy |
 | Negotiated group and peer handshake signature | Reported separately when supported by the SDK | Unavailable |
 | Explicit client session tickets | Stream TLS on builds with session duplication and resumability checks | OS-managed caching only |
@@ -41,6 +43,20 @@ is now `com.affinix.qca.Plugin/3.0` so older binaries are rejected before loadin
 Set `setServerApplicationProtocols()` before starting a server. Server order
 wins. Optional negotiation allows missing or disjoint client offers. Required
 negotiation rejects both. Check `negotiatedApplicationProtocol()` after success.
+
+For client ECH, check `TLSFeature::ClientECH`, set trusted certificates and pass
+a binary ECHConfigList from DNS to `setEchConfigList()`. Stop if it returns
+false. Pass the service DNS name to `startClient()`. ECH requires TLS 1.3
+and a full handshake. Check `echAccepted()` and the peer identity. A rejected
+handshake never reconnects automatically. After an error, a nonempty
+`echRetryConfigs()` allows one explicit retry on a fresh connection with the
+original service name. Disabling ECH with an empty list or reset exposes the
+service name on a subsequent connection.
+
+Check `TLSFeature::DTLS13` on a datagram instance before requesting DTLS 1.3.
+The OpenSSL provider uses native retransmission timers and requires a running
+event loop. Test `TLSFeature::DTLSConnectionId` separately. Keep a fixed peer
+address when it is unavailable. DTLS 1.3 alone does not enable migration.
 
 OCSP stapling is off by default. Use `setOcspResponse()` on the server with
 a current DER response for its leaf. On the client, `setOcspPolicy(IfPresent)`

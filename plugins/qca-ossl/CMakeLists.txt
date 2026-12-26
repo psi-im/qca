@@ -112,6 +112,9 @@ if(TARGET ${qca_ossl_ssl} AND TARGET ${qca_ossl_crypto})
       unsigned char *p = nullptr;
       size_t n = 0;
       SSL_set1_ech_config_list(s, p, n);
+      int entries = 0;
+      OSSL_ECHSTORE_num_entries(SSL_get1_echstore(s), &entries);
+      SSL_set1_host(s, nullptr);
       SSL_ech_get1_retry_config(s, &p, &n);
       SSL_set_min_proto_version(s, TLS1_3_VERSION);
       (void)SSL_R_ECH_REQUIRED;

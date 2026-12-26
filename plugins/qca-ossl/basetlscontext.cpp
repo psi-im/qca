@@ -317,6 +317,18 @@ bool BaseOsslTLSContext::setOcspResponse(const QByteArray &der)
 {
     if (!serv || !supportsFeature(TLSFeature::ServerOCSP))
         return false;
+#ifdef HAVE_OPENSSL_STAPLING
+    // Some providers parse and re-encode the response, silently discarding
+    // trailing bytes. Validate the entire input before handing it over.
+    if (!der.isEmpty()) {
+        const auto *p = reinterpret_cast<const unsigned char *>(der.constData());
+        const auto *end = p + der.size();
+        std::unique_ptr<OCSP_RESPONSE, decltype(&OCSP_RESPONSE_free)> response(
+            d2i_OCSP_RESPONSE(nullptr, &p, der.size()), OCSP_RESPONSE_free);
+        if (!response || p != end)
+            return false;
+    }
+#endif
     staple = der;
     return true;
 }
@@ -1585,6 +1597,14 @@ bool BaseOsslTLSContext::init()
             || SSL_set_min_proto_version(ssl, TLS1_3_VERSION) != 1
             || SSL_set1_ech_config_list(ssl, reinterpret_cast<const unsigned char *>(echConfig.constData()),
                                         size_t(echConfig.size())) != 1)
+            return false;
+        // Unknown ECH versions may parse successfully with no usable entry.
+        // Fail before any ClientHello can leave the provider.
+        std::unique_ptr<OSSL_ECHSTORE, decltype(&OSSL_ECHSTORE_free)> store(SSL_get1_echstore(ssl),
+                                                                          OSSL_ECHSTORE_free);
+        int entries = 0;
+        if (!store || OSSL_ECHSTORE_num_entries(store.get(), &entries) != 1 || entries < 1
+            || SSL_set1_host(ssl, host.constData()) != 1)
             return false;
         SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
     }
