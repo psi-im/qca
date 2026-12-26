@@ -302,6 +302,20 @@ void KDFUnitTest::pbkdf2Tests()
 
 void KDFUnitTest::pbkdf2TimeTest()
 {
+    const auto botan = QStringLiteral("qca-botan");
+    if (QCA::isSupported("pbkdf2(sha256)", botan)) {
+        QCA::PBKDF2 kdf(QStringLiteral("sha256"), botan);
+        const QCA::SecureArray binary(QByteArray::fromHex("7061737300776f7264ff"));
+        const QCA::InitializationVector salt(QByteArray::fromHex("7361006c7480"));
+        QCOMPARE(kdf.makeKey(binary, salt, 36, 2u).toByteArray(),
+                 QByteArray::fromHex("6f2248ac9aaf1667fdfdcc19a0d9dfbe99035618637562913a239e98bbbef28fb8b81f28"));
+        QVERIFY(kdf.makeKey(binary, salt, 36, 0u).isEmpty());
+        unsigned count = 0;
+        const auto derived = kdf.makeKey(binary, salt, 36, 5, &count);
+        QVERIFY(count > 0);
+        QCOMPARE(derived.size(), 36);
+        QCOMPARE(derived, kdf.makeKey(binary, salt, 36, count));
+    }
     QCA::SecureArray          password("secret");
     QCA::InitializationVector iv(QByteArray("salt"));
     unsigned int              outputLength = 20;
@@ -422,10 +436,7 @@ void KDFUnitTest::pbkdf2extraTests()
                     QCOMPARE(QCA::arrayToHex(passwordOut.toByteArray()),
                              QStringLiteral("9ccad6d468770cd51b10e6a68721be611a8b4d282601db3b36be9246915ec82a"));
                 } catch (std::exception &) {
-                    if (provider == QLatin1String("qca-botan"))
-                        qDebug() << "You should use a later version of Botan";
-                    else
-                        QFAIL("exception");
+                    QFAIL("Unexpected KDF exception");
                 }
             }
 

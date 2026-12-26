@@ -18,7 +18,6 @@
  *
  */
 #include <QDebug>
-#include <QElapsedTimer>
 #include <QtCrypto>
 #include <QtPlugin>
 
@@ -27,15 +26,17 @@
 #include <botan/auto_rng.h>
 #include <botan/block_cipher.h>
 #include <botan/exceptn.h>
-#include <botan/filters.h>
+#include <botan/cipher_mode.h>
 #include <botan/hash.h>
 #include <botan/kdf.h>
-#include <botan/pbkdf.h>
-#include <botan/stream_cipher.h>
-#include <botan/version.h>
+#include <botan/pwdhash.h>
 
-#include <cstdlib>
-#include <iostream>
+#include <chrono>
+#include <climits>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <span>
 #include <memory>
 #include <utility>
 
@@ -65,7 +66,7 @@ public:
             // reseeding and fork detection. Never copy the RNG state.
             if (!m_rng)
                 m_rng = std::make_unique<Botan::AutoSeeded_RNG>();
-            m_rng->randomize(reinterpret_cast<Botan::byte *>(buf.data()), buf.size());
+            m_rng->randomize(reinterpret_cast<uint8_t *>(buf.data()), buf.size());
         } catch (const Botan::Exception &) {
             m_rng.reset();
             qWarning("qca-botan: native random generation failed");
@@ -90,7 +91,7 @@ static const char *qcaHashToBotanHash(const QString &type)
         return "MD5";
     if (type == QLatin1String("sha1") || type == QLatin1String("hmac(sha1)"))
         return "SHA-1";
-    if (type == QLatin1String("hmac(sha224)"))
+    if (type == QLatin1String("sha224") || type == QLatin1String("hmac(sha224)"))
         return "SHA-224";
     if (type == QLatin1String("sha256") || type == QLatin1String("hmac(sha256)"))
         return "SHA-256";
@@ -149,7 +150,7 @@ public:
         if (!m_hashObj || a.isEmpty())
             return;
         try {
-            m_hashObj->update(reinterpret_cast<const Botan::byte *>(a.constData()), a.size());
+            m_hashObj->update(reinterpret_cast<const uint8_t *>(a.constData()), a.size());
         } catch (const Botan::Exception &) {
             m_hashObj.reset();
         }
@@ -161,7 +162,7 @@ public:
             return {};
         try {
             QCA::SecureArray a(m_hashObj->output_length());
-            m_hashObj->final(reinterpret_cast<Botan::byte *>(a.data()));
+            m_hashObj->final(reinterpret_cast<uint8_t *>(a.data()));
             return a;
         } catch (const Botan::Exception &) {
             m_hashObj.reset();
@@ -214,14 +215,17 @@ public:
             QCA::SecureArray normalized;
             const QCA::SecureArray *effectiveKey = &key;
             if (size_t(key.size()) > blockSize) {
-                m_inner->update(reinterpret_cast<const Botan::byte *>(key.constData()), key.size());
-                normalized.resize(int(digestSize));
-                m_inner->final(reinterpret_cast<Botan::byte *>(normalized.data()));
+                m_inner->update(reinterpret_cast<const uint8_t *>(key.constData()), key.size());
+                if (!normalized.resize(int(digestSize))) {
+                    reset();
+                    return;
+                }
+                m_inner->final(reinterpret_cast<uint8_t *>(normalized.data()));
                 effectiveKey = &normalized;
             }
             QCA::SecureArray pad(int(blockSize), char(0x36));
-            auto *padData = reinterpret_cast<Botan::byte *>(pad.data());
-            const auto *keyData = reinterpret_cast<const Botan::byte *>(effectiveKey->constData());
+            auto *padData = reinterpret_cast<uint8_t *>(pad.data());
+            const auto *keyData = reinterpret_cast<const uint8_t *>(effectiveKey->constData());
             for (int i = 0; i < effectiveKey->size(); ++i)
                 padData[i] ^= keyData[i];
             m_inner->update(padData, blockSize);
@@ -261,7 +265,7 @@ public:
         if (!m_ready || a.isEmpty())
             return;
         try {
-            m_inner->update(reinterpret_cast<const Botan::byte *>(a.constData()), a.size());
+            m_inner->update(reinterpret_cast<const uint8_t *>(a.constData()), a.size());
         } catch (const Botan::Exception &) {
             reset();
         }
@@ -277,7 +281,7 @@ public:
             // The inner and outer digest sizes are identical. The outer
             // hash consumes the inner digest before overwriting its buffer.
             QCA::SecureArray result(m_inner->output_length());
-            auto *data = reinterpret_cast<Botan::byte *>(result.data());
+            auto *data = reinterpret_cast<uint8_t *>(result.data());
             m_inner->final(data);
             m_outer->update(data, result.size());
             m_outer->final(data);
@@ -299,489 +303,418 @@ private:
     bool m_ready = false;
 };
 
-static const char * qcaPbkdfToBotanPbkdf(const QString &pbkdf)
+static const char *pbkdfName(const QString &type)
 {
-    if (pbkdf == QLatin1String("pbkdf1(sha1)"))
-        return "PBKDF1(SHA-1)";
-    else if (pbkdf == QLatin1String("pbkdf1(md2)"))
-        return "PBKDF1(MD2)";
-    else if (pbkdf == QLatin1String("pbkdf2(sha1)"))
+    if (type == QLatin1String("pbkdf2(sha1)"))
         return "PBKDF2(SHA-1)";
-
+    if (type == QLatin1String("pbkdf2(sha256)"))
+        return "PBKDF2(SHA-256)";
     return "";
 }
 
-//-----------------------------------------------------------
 class BotanPBKDFContext : public QCA::KDFContext
 {
     Q_OBJECT
 public:
     BotanPBKDFContext(QCA::Provider *p, const QString &type)
-        : QCA::KDFContext(p, type)
+        : KDFContext(p, type)
     {
         try {
-            m_s2k = Botan::get_s2k(qcaPbkdfToBotanPbkdf(type));
-        } catch (Botan::Exception &e) {
-            m_s2k = nullptr;
+            family = Botan::PasswordHashFamily::create(pbkdfName(type));
+        } catch (const Botan::Exception &) {
         }
     }
 
-    ~BotanPBKDFContext() override
-    {
-        delete m_s2k;
-    }
+    bool isOk() const { return bool(family); }
+    Context *clone() const override { return new BotanPBKDFContext(provider(), type()); }
 
-    bool isOk() const
+    QCA::SymmetricKey makeKey(const QCA::SecureArray &secret, const QCA::InitializationVector &salt,
+                              unsigned length, unsigned iterations) override
     {
-        return m_s2k;
-    }
-
-    Context *clone() const override
-    {
-        return new BotanPBKDFContext(provider(), type());
-    }
-
-    QCA::SymmetricKey makeKey(const QCA::SecureArray          &secret,
-                              const QCA::InitializationVector &salt,
-                              unsigned int                     keyLength,
-                              unsigned int                     iterationCount) override
-    {
-        if (!m_s2k)
+        if (!family || !iterations || !length || length > unsigned(INT_MAX))
             return {};
-
-        const std::string        secretString(secret.data(), secret.size());
-        const Botan::OctetString key =
-            m_s2k->derive_key(keyLength, secretString, (const Botan::byte *)salt.data(), salt.size(), iterationCount);
-        const QCA::SecureArray retval(QByteArray((const char *)key.begin(), key.length()));
-        return QCA::SymmetricKey(retval);
-    }
-
-    QCA::SymmetricKey makeKey(const QCA::SecureArray          &secret,
-                              const QCA::InitializationVector &salt,
-                              unsigned int                     keyLength,
-                              int                              msecInterval,
-                              unsigned int                    *iterationCount) override
-    {
-        Q_ASSERT(iterationCount != nullptr);
-        Botan::OctetString key;
-        QElapsedTimer      timer;
-        const std::string  secretString(secret.data(), secret.size());
-
-        *iterationCount = 0;
-        timer.start();
-        while (timer.elapsed() < msecInterval) {
-            key = m_s2k->derive_key(keyLength, secretString, (const Botan::byte *)salt.data(), salt.size(), 1);
-            ++(*iterationCount);
+        try {
+            const auto params = family->from_params(iterations);
+            if (params && params->iterations() == iterations)
+                return derive(*params, secret, salt, length);
+        } catch (const Botan::Exception &) {
         }
-        return makeKey(secret, salt, keyLength, *iterationCount);
+        return {};
     }
 
-protected:
-    Botan::S2K *m_s2k;
+    QCA::SymmetricKey makeKey(const QCA::SecureArray &secret, const QCA::InitializationVector &salt,
+                              unsigned length, int msec, unsigned *iterations) override
+    {
+        if (iterations)
+            *iterations = 0;
+        if (!family || !length || length > unsigned(INT_MAX))
+            return {};
+        try {
+            const auto tune = [length, msec = qMax(1, msec)](const auto &factory) {
+                if constexpr (requires { factory.tune_params(length, uint64_t(msec)); })
+                    return factory.tune_params(length, uint64_t(msec));
+                else
+                    return factory.tune(length, std::chrono::milliseconds(msec));
+            };
+            const auto params = tune(*family);
+            if (!params || !params->iterations() || params->iterations() > UINT_MAX)
+                return {};
+            auto key = derive(*params, secret, salt, length);
+            if (iterations && !key.isEmpty())
+                *iterations = unsigned(params->iterations());
+            return key;
+        } catch (const Botan::Exception &) {
+            return {};
+        }
+    }
+
+private:
+    static QCA::SymmetricKey derive(const Botan::PasswordHash &params, const QCA::SecureArray &secret,
+                                    const QCA::InitializationVector &salt, unsigned length)
+    {
+        QCA::SecureArray output;
+        if (!output.resize(int(length)))
+            return {};
+        params.derive_key(reinterpret_cast<uint8_t *>(output.data()), length, secret.constData(), secret.size(),
+                          reinterpret_cast<const uint8_t *>(salt.constData()), salt.size());
+        return QCA::SymmetricKey(output);
+    }
+    std::unique_ptr<Botan::PasswordHashFamily> family;
 };
 
-static const char * qcaHkdfToBotanHkdf(const QString &type)
-{
-    if (type == QLatin1String("hkdf(sha256)"))
-        return "HKDF(SHA-256)";
-
-    return "";
-}
-
-//-----------------------------------------------------------
 class BotanHKDFContext : public QCA::HKDFContext
 {
     Q_OBJECT
 public:
     BotanHKDFContext(QCA::Provider *p, const QString &type)
-        : QCA::HKDFContext(p, type)
-        , m_hkdf(Botan::KDF::create(qcaHkdfToBotanHkdf(type)))
+        : HKDFContext(p, type)
     {
+        try {
+            hkdf = Botan::KDF::create("HKDF(SHA-256)");
+        } catch (const Botan::Exception &) {
+        }
     }
 
-    ~BotanHKDFContext() override
+    bool isOk() const { return bool(hkdf); }
+    Context *clone() const override { return new BotanHKDFContext(provider(), type()); }
+
+    QCA::SymmetricKey makeKey(const QCA::SecureArray &secret, const QCA::InitializationVector &salt,
+                              const QCA::InitializationVector &info, unsigned length) override
     {
+        QCA::SecureArray output;
+        if (!hkdf || !length || length > 255 * 32 || !output.resize(int(length)))
+            return {};
+        try {
+            const auto bytes = [](const QCA::SecureArray &a) {
+                return std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(a.constData()), size_t(a.size()));
+            };
+            hkdf->derive_key({reinterpret_cast<uint8_t *>(output.data()), size_t(length)},
+                             bytes(secret), bytes(salt), bytes(info));
+            return QCA::SymmetricKey(output);
+        } catch (const Botan::Exception &) {
+            return {};
+        }
     }
 
-    Context *clone() const override
-    {
-        return new BotanHKDFContext(provider(), type());
-    }
-
-    QCA::SymmetricKey makeKey(const QCA::SecureArray          &secret,
-                              const QCA::InitializationVector &salt,
-                              const QCA::InitializationVector &info,
-                              unsigned int                     keyLength) override
-    {
-        Botan::secure_vector<uint8_t> key(keyLength);
-        m_hkdf->kdf(key.data(),
-                    keyLength,
-                    reinterpret_cast<const Botan::byte *>(secret.data()),
-                    secret.size(),
-                    reinterpret_cast<const Botan::byte *>(salt.data()),
-                    salt.size(),
-                    reinterpret_cast<const Botan::byte *>(info.data()),
-                    info.size());
-        QCA::SecureArray retval(QByteArray::fromRawData(reinterpret_cast<const char *>(key.data()), key.size()));
-        return QCA::SymmetricKey(retval);
-    }
-
-protected:
-    std::unique_ptr<Botan::KDF> m_hkdf;
+private:
+    std::unique_ptr<Botan::KDF> hkdf;
 };
 
 struct BotanCipherName
 {
     const char *name;
     const char *spec;
+    bool ofb = false;
 };
 
 static BotanCipherName qcaCipherToBotanCipher(const QString &type)
 {
-    if (type == QLatin1String("aes128-ecb"))
-        return {"AES-128", "AES-128/ECB/NoPadding"};
     if (type == QLatin1String("aes128-cbc"))
         return {"AES-128", "AES-128/CBC/NoPadding"};
     if (type == QLatin1String("aes128-cfb"))
-        return {"AES-128", "AES-128/CFB/NoPadding"};
+        return {"AES-128", "AES-128/CFB"};
     if (type == QLatin1String("aes128-ofb"))
-        return {"AES-128", "AES-128/OFB/NoPadding"};
-    if (type == QLatin1String("aes192-ecb"))
-        return {"AES-192", "AES-192/ECB/NoPadding"};
+        return {"AES-128", "OFB(AES-128)", true};
     if (type == QLatin1String("aes192-cbc"))
         return {"AES-192", "AES-192/CBC/NoPadding"};
     if (type == QLatin1String("aes192-cfb"))
-        return {"AES-192", "AES-192/CFB/NoPadding"};
+        return {"AES-192", "AES-192/CFB"};
     if (type == QLatin1String("aes192-ofb"))
-        return {"AES-192", "AES-192/OFB/NoPadding"};
-    if (type == QLatin1String("aes256-ecb"))
-        return {"AES-256", "AES-256/ECB/NoPadding"};
+        return {"AES-192", "OFB(AES-192)", true};
     if (type == QLatin1String("aes256-cbc"))
         return {"AES-256", "AES-256/CBC/NoPadding"};
     if (type == QLatin1String("aes256-cfb"))
-        return {"AES-256", "AES-256/CFB/NoPadding"};
+        return {"AES-256", "AES-256/CFB"};
     if (type == QLatin1String("aes256-ofb"))
-        return {"AES-256", "AES-256/OFB/NoPadding"};
-    if (type == QLatin1String("blowfish-ecb"))
-        return {"Blowfish", "Blowfish/ECB/NoPadding"};
+        return {"AES-256", "OFB(AES-256)", true};
     if (type == QLatin1String("blowfish-cbc"))
         return {"Blowfish", "Blowfish/CBC/NoPadding"};
     if (type == QLatin1String("blowfish-cbc-pkcs7"))
         return {"Blowfish", "Blowfish/CBC/PKCS7"};
     if (type == QLatin1String("blowfish-cfb"))
-        return {"Blowfish", "Blowfish/CFB/NoPadding"};
+        return {"Blowfish", "Blowfish/CFB"};
     if (type == QLatin1String("blowfish-ofb"))
-        return {"Blowfish", "Blowfish/OFB/NoPadding"};
-    if (type == QLatin1String("des-ecb"))
-        return {"DES", "DES/ECB/NoPadding"};
-    if (type == QLatin1String("des-ecb-pkcs7"))
-        return {"DES", "DES/ECB/PKCS7"};
+        return {"Blowfish", "OFB(Blowfish)", true};
     if (type == QLatin1String("des-cbc"))
         return {"DES", "DES/CBC/NoPadding"};
     if (type == QLatin1String("des-cbc-pkcs7"))
         return {"DES", "DES/CBC/PKCS7"};
     if (type == QLatin1String("des-cfb"))
-        return {"DES", "DES/CFB/NoPadding"};
+        return {"DES", "DES/CFB"};
     if (type == QLatin1String("des-ofb"))
-        return {"DES", "DES/OFB/NoPadding"};
-    if (type == QLatin1String("tripledes-ecb"))
-        return {"TripleDES", "TripleDES/ECB/NoPadding"};
+        return {"DES", "OFB(DES)", true};
     return {"", ""};
 }
 
-#if BOTAN_VERSION_MAJOR == 2
-#define BOTAN_CIPHER_DIR_ENCRYPTION Botan::ENCRYPTION
-#define BOTAN_CIPHER_DIR_DECRYPTION Botan::DECRYPTION
-#elif BOTAN_VERSION_MAJOR == 3
-#define BOTAN_CIPHER_DIR_ENCRYPTION Botan::Cipher_Dir::Encryption
-#define BOTAN_CIPHER_DIR_DECRYPTION Botan::Cipher_Dir::Decryption
-#endif
-
-//-----------------------------------------------------------
 class BotanCipherContext : public QCA::CipherContext
 {
     Q_OBJECT
 public:
     BotanCipherContext(QCA::Provider *p, const QString &type)
-        : QCA::CipherContext(p, type)
-        , m_algorithm(qcaCipherToBotanCipher(type))
+        : CipherContext(p, type), algorithm(qcaCipherToBotanCipher(type))
     {
+        try {
+            if (auto block = Botan::BlockCipher::create(algorithm.name)) {
+                blockBytes = int(block->block_size());
+                const auto spec = block->key_spec();
+                lengths.emplace(spec.minimum_keylength(), spec.maximum_keylength(), spec.keylength_multiple());
+            }
+        } catch (const Botan::Exception &) {
+            blockBytes = 0;
+        }
     }
 
-    void setup(QCA::Direction                   dir,
-               const QCA::SymmetricKey         &key,
-               const QCA::InitializationVector &iv,
-               const QCA::AuthTag              &tag) override
+    void setup(QCA::Direction dir, const QCA::SymmetricKey &key, const QCA::InitializationVector &iv,
+               const QCA::AuthTag &) override
     {
-        Q_UNUSED(tag);
+        discard();
+        if (blockBytes <= 0 || iv.size() != blockBytes || (dir != QCA::Encode && dir != QCA::Decode))
+            return;
         try {
-            m_dir = dir;
-            const Botan::SymmetricKey keyCopy((Botan::byte *)key.data(), key.size());
-
-            if (iv.size() == 0) {
-                if (QCA::Encode == dir) {
-                    m_crypter = new Botan::Pipe(Botan::get_cipher(
-                        m_algorithm.spec, keyCopy, BOTAN_CIPHER_DIR_ENCRYPTION));
-                } else {
-                    m_crypter = new Botan::Pipe(Botan::get_cipher(
-                        m_algorithm.spec, keyCopy, BOTAN_CIPHER_DIR_DECRYPTION));
-                }
-            } else {
-                const Botan::InitializationVector ivCopy((Botan::byte *)iv.data(), iv.size());
-                if (QCA::Encode == dir) {
-                    m_crypter = new Botan::Pipe(Botan::get_cipher(m_algorithm.spec,
-                                                                  keyCopy,
-                                                                  ivCopy,
-                                                                  BOTAN_CIPHER_DIR_ENCRYPTION));
-                } else {
-                    m_crypter = new Botan::Pipe(Botan::get_cipher(m_algorithm.spec,
-                                                                  keyCopy,
-                                                                  ivCopy,
-                                                                  BOTAN_CIPHER_DIR_DECRYPTION));
-                }
-            }
-            m_crypter->start_msg();
-        } catch (Botan::Exception &e) {
-            m_crypter = nullptr;
-            std::cout << "caught: " << e.what() << std::endl;
+            auto candidate = Botan::Cipher_Mode::create(algorithm.spec, dir == QCA::Encode
+                                                            ? Botan::Cipher_Dir::Encryption
+                                                            : Botan::Cipher_Dir::Decryption);
+            if (!candidate || !candidate->valid_keylength(key.size()) || !candidate->valid_nonce_length(iv.size())
+                || !candidate->update_granularity() || size_t(blockBytes) % candidate->update_granularity() != 0)
+                return;
+            candidate->set_key(reinterpret_cast<const uint8_t *>(key.constData()), key.size());
+            candidate->start(reinterpret_cast<const uint8_t *>(iv.constData()), iv.size());
+            direction = dir;
+            savedKey = key;
+            feedback = iv;
+            mode = std::move(candidate);
+        } catch (const Botan::Exception &) {
+            discard();
         }
     }
 
     Context *clone() const override
     {
-        return new BotanCipherContext(*this);
+        auto copy = std::make_unique<BotanCipherContext>(provider(), type());
+        if (mode) {
+            copy->setup(direction, savedKey, feedback, {});
+            if (copy->mode)
+                copy->pending = pending;
+        }
+        return copy.release();
     }
 
-    int blockSize() const override
-    {
-        if (const std::unique_ptr<Botan::BlockCipher> bc = Botan::BlockCipher::create(m_algorithm.name))
-            return bc->block_size();
-
-        throw Botan::Algorithm_Not_Found(m_algorithm.name);
-    }
-
-    QCA::AuthTag tag() const override
-    {
-        // For future implementation
-        return QCA::AuthTag();
-    }
+    int blockSize() const override { return blockBytes; }
+    QCA::KeyLength keyLength() const override { return lengths.value_or(QCA::KeyLength(1, 0, 1)); }
+    QCA::AuthTag tag() const override { return {}; }
 
     bool update(const QCA::SecureArray &in, QCA::SecureArray *out) override
     {
-        if (!m_crypter)
-            return false;
-        m_crypter->write((Botan::byte *)in.data(), in.size());
-        QCA::SecureArray result(m_crypter->remaining());
-        // Perhaps bytes_read is redundant and can be dropped
-        const size_t bytes_read = m_crypter->read((Botan::byte *)result.data(), result.size());
-        result.resize(bytes_read);
-        *out = result;
+        out->clear();
+        if (!mode || in.size() > INT_MAX - pending.size())
+            return fail(out);
+        if (in.isEmpty())
+            return true;
+
+        // Leave the last block for modes that need it to check padding.
+        // Only whole blocks are processed so a copy needs one feedback
+        // block and the bounded tail, never a replay of earlier input.
+        const int total = pending.size() + in.size();
+        const int keep = int(mode->minimum_final_size());
+        const int bytes = total > keep ? (total - keep) / blockBytes * blockBytes : 0;
+        if (!bytes) {
+            pending += in;
+            if (pending.size() != total)
+                return fail(out);
+            return true;
+        }
+        const int prefix = qMin(bytes, pending.size());
+        const int fromInput = bytes - prefix;
+        if (!out->resize(bytes))
+            return fail(out);
+        auto *data = reinterpret_cast<uint8_t *>(out->data());
+        if (prefix)
+            std::memcpy(data, pending.constData(), prefix);
+        if (fromInput)
+            std::memcpy(data + prefix, in.constData(), fromInput);
+        QCA::SecureArray tail;
+        if (total > bytes) {
+            if (!tail.resize(total - bytes))
+                return fail(out);
+            const int retained = pending.size() - prefix;
+            if (retained)
+                std::memcpy(tail.data(), pending.constData() + prefix, retained);
+            if (in.size() > fromInput)
+                std::memcpy(tail.data() + retained, in.constData() + fromInput, in.size() - fromInput);
+        }
+        pending = tail;
+        auto *last = data + bytes - blockBytes;
+        auto *next = reinterpret_cast<uint8_t *>(feedback.data());
+        const bool ofb = algorithm.ofb;
+        if (ofb || direction == QCA::Decode)
+            std::memcpy(next, last, blockBytes);
+        try {
+            if (mode->process(data, size_t(bytes)) != size_t(bytes))
+                return fail(out);
+        } catch (const Botan::Exception &) {
+            return fail(out);
+        }
+        // CBC and full-block CFB resume from the last ciphertext block.
+        // OFB resumes from the last keystream block.
+        if (ofb) {
+            for (int i = 0; i < blockBytes; ++i)
+                next[i] ^= last[i];
+        } else if (direction == QCA::Encode) {
+            std::memcpy(next, last, blockBytes);
+        }
         return true;
     }
 
     bool final(QCA::SecureArray *out) override
     {
-        m_crypter->end_msg();
-        QCA::SecureArray result(m_crypter->remaining());
-        // Perhaps bytes_read is redundant and can be dropped
-        const size_t bytes_read = m_crypter->read((Botan::byte *)result.data(), result.size());
-        result.resize(bytes_read);
-        *out = result;
-        return true;
+        out->clear();
+        if (!mode)
+            return false;
+        try {
+            Botan::secure_vector<uint8_t> tail(pending.size());
+            if (!pending.isEmpty())
+                std::memcpy(tail.data(), pending.constData(), pending.size());
+            mode->finish(tail);
+            if (!tail.empty()) {
+                if (!out->resize(int(tail.size())))
+                    return fail(out);
+                std::memcpy(out->data(), tail.data(), tail.size());
+            }
+            discard();
+            return true;
+        } catch (const Botan::Exception &) {
+            return fail(out);
+        }
     }
 
-    QCA::KeyLength keyLength() const override
+private:
+    void discard()
     {
-        Botan::Key_Length_Specification kls(0);
-        if (const std::unique_ptr<Botan::BlockCipher> bc = Botan::BlockCipher::create(m_algorithm.name))
-            kls = bc->key_spec();
-        else if (const std::unique_ptr<Botan::StreamCipher> sc = Botan::StreamCipher::create(m_algorithm.name))
-            kls = sc->key_spec();
-        else if (const std::unique_ptr<Botan::MessageAuthenticationCode> mac =
-                     Botan::MessageAuthenticationCode::create(m_algorithm.name))
-            kls = mac->key_spec();
-        return QCA::KeyLength(kls.minimum_keylength(), kls.maximum_keylength(), kls.keylength_multiple());
+        mode.reset();
+        pending.clear();
+        feedback.clear();
+        savedKey.clear();
     }
-
-    ~BotanCipherContext() override
+    bool fail(QCA::SecureArray *out)
     {
-        delete m_crypter;
+        out->clear();
+        discard();
+        return false;
     }
 
-protected:
-    QCA::Direction       m_dir;
-    BotanCipherName      m_algorithm;
-    Botan::Keyed_Filter *m_cipher;
-    Botan::Pipe         *m_crypter;
+    BotanCipherName algorithm;
+    int blockBytes = 0;
+    std::optional<QCA::KeyLength> lengths;
+    QCA::Direction direction = QCA::Encode;
+    QCA::SymmetricKey savedKey;
+    QCA::InitializationVector feedback;
+    QCA::SecureArray pending;
+    std::unique_ptr<Botan::Cipher_Mode> mode;
 };
 
-//==========================================================
 class botanProvider : public QCA::Provider
 {
 public:
-    void init() override
-    {
-    }
-
-    ~botanProvider() override
-    {
-        // We should be cleaning up there, but
-        // this causes the unit tests to segfault
-        // delete m_init;
-    }
-
-    int qcaVersion() const override
-    {
-        return QCA_VERSION;
-    }
-
-    QString name() const override
-    {
-        return QStringLiteral("qca-botan");
-    }
-
-    const QStringList &pbkdfTypes() const
-    {
-        static QStringList list;
-        if (list.isEmpty()) {
-            static const QStringList allTypes = {
-                QStringLiteral("pbkdf1(sha1)"), QStringLiteral("pbkdf1(md2)"), QStringLiteral("pbkdf2(sha1)")};
-            for (const QString &type : allTypes) {
-                std::unique_ptr<BotanPBKDFContext> pbkdf(new BotanPBKDFContext(nullptr, type));
-                if (pbkdf->isOk())
-                    list += type;
-            }
-        }
-        return list;
-    }
-
-    const QStringList &hashTypes() const
-    {
-        static QStringList supported;
-        if (supported.isEmpty()) {
-            QStringList list;
-            list += QStringLiteral("md2");
-            list += QStringLiteral("md4");
-            list += QStringLiteral("md5");
-            list += QStringLiteral("sha1");
-            list += QStringLiteral("sha256");
-            list += QStringLiteral("sha384");
-            list += QStringLiteral("sha512");
-            list += QStringLiteral("ripemd160");
-
-            for (const QString &hash : std::as_const(list)) {
-                std::unique_ptr<BotanHashContext> hashContext(new BotanHashContext(nullptr, hash));
-                if (hashContext->isOk()) {
-                    supported << hash;
-                }
-            }
-        }
-        return supported;
-    }
-
-    const QStringList &cipherTypes() const
-    {
-        static QStringList supported;
-        if (supported.isEmpty()) {
-            QStringList list;
-            list += QStringLiteral("aes128-ecb");
-            list += QStringLiteral("aes128-cbc");
-            list += QStringLiteral("aes128-cfb");
-            list += QStringLiteral("aes128-ofb");
-            list += QStringLiteral("aes192-ecb");
-            list += QStringLiteral("aes192-cbc");
-            list += QStringLiteral("aes192-cfb");
-            list += QStringLiteral("aes192-ofb");
-            list += QStringLiteral("aes256-ecb");
-            list += QStringLiteral("aes256-cbc");
-            list += QStringLiteral("aes256-cfb");
-            list += QStringLiteral("aes256-ofb");
-            list += QStringLiteral("des-ecb");
-            list += QStringLiteral("des-ecb-pkcs7");
-            list += QStringLiteral("des-cbc");
-            list += QStringLiteral("des-cbc-pkcs7");
-            list += QStringLiteral("des-cfb");
-            list += QStringLiteral("des-ofb");
-            list += QStringLiteral("tripledes-ecb");
-            list += QStringLiteral("blowfish-ecb");
-            list += QStringLiteral("blowfish-cbc");
-            list += QStringLiteral("blowfish-cbc-pkcs7");
-            list += QStringLiteral("blowfish-cfb");
-            list += QStringLiteral("blowfish-ofb");
-
-            for (const QString &cipher : std::as_const(list)) {
-                const char *botanCipher = qcaCipherToBotanCipher(cipher).spec;
-                try {
-                    std::unique_ptr<Botan::Keyed_Filter> enc(
-                        Botan::get_cipher(botanCipher, BOTAN_CIPHER_DIR_ENCRYPTION));
-                    std::unique_ptr<Botan::Keyed_Filter> dec(
-                        Botan::get_cipher(botanCipher, BOTAN_CIPHER_DIR_DECRYPTION));
-                    supported += cipher;
-                } catch (Botan::Exception &e) {
-                }
-            }
-        }
-        return supported;
-    }
-
-    const QStringList &hmacTypes() const
-    {
-        static QStringList list;
-        if (list.isEmpty()) {
-            list += QStringLiteral("hmac(md5)");
-            list += QStringLiteral("hmac(sha1)");
-            // HMAC with SHA2 doesn't appear to work correctly in Botan.
-            list += QStringLiteral("hmac(sha224)");
-            list += QStringLiteral("hmac(sha256)");
-            list += QStringLiteral("hmac(sha384)");
-            list += QStringLiteral("hmac(sha512)");
-            list += QStringLiteral("hmac(ripemd160)");
-        }
-        return list;
-    }
-
-    QStringList hkdfTypes() const
-    {
-        static QStringList list;
-        if (list.isEmpty()) {
-            list += QStringLiteral("hkdf(sha256)");
-        }
-        return list;
-    }
+    void init() override {}
+    int qcaVersion() const override { return QCA_VERSION; }
+    QString name() const override { return QStringLiteral("qca-botan"); }
 
     QStringList features() const override
     {
-        static QStringList list;
-        if (list.isEmpty()) {
-            list += QStringLiteral("random");
-            list += hmacTypes();
-            list += pbkdfTypes();
-            list += hkdfTypes();
-            list += cipherTypes();
-            list += hashTypes();
-        }
-        return list;
+        // Build the immutable list once, including only algorithms present
+        // in the installed Botan configuration.
+        static const QStringList supported = [] {
+            QStringList list {QStringLiteral("random")};
+            for (const auto &hash : {QStringLiteral("md2"),
+                                     QStringLiteral("md4"),
+                                     QStringLiteral("md5"),
+                                     QStringLiteral("sha1"),
+                                     QStringLiteral("sha224"),
+                                     QStringLiteral("sha256"),
+                                     QStringLiteral("sha384"),
+                                     QStringLiteral("sha512"),
+                                     QStringLiteral("ripemd160")}) {
+                if (!BotanHashContext(nullptr, hash).isOk())
+                    continue;
+                list += hash;
+                if (hash != QLatin1String("md2") && hash != QLatin1String("md4"))
+                    list += QStringLiteral("hmac(") + hash + QLatin1Char(')');
+            }
+            for (const auto &type : {QStringLiteral("pbkdf2(sha1)"), QStringLiteral("pbkdf2(sha256)")}) {
+                if (BotanPBKDFContext(nullptr, type).isOk())
+                    list += type;
+            }
+            const auto hkdf = QStringLiteral("hkdf(sha256)");
+            if (BotanHKDFContext(nullptr, hkdf).isOk())
+                list += hkdf;
+            for (const auto &type : {QStringLiteral("aes128-cbc"),
+                                     QStringLiteral("aes128-cfb"),
+                                     QStringLiteral("aes128-ofb"),
+                                     QStringLiteral("aes192-cbc"),
+                                     QStringLiteral("aes192-cfb"),
+                                     QStringLiteral("aes192-ofb"),
+                                     QStringLiteral("aes256-cbc"),
+                                     QStringLiteral("aes256-cfb"),
+                                     QStringLiteral("aes256-ofb"),
+                                     QStringLiteral("blowfish-cbc"),
+                                     QStringLiteral("blowfish-cbc-pkcs7"),
+                                     QStringLiteral("blowfish-cfb"),
+                                     QStringLiteral("blowfish-ofb"),
+                                     QStringLiteral("des-cbc"),
+                                     QStringLiteral("des-cbc-pkcs7"),
+                                     QStringLiteral("des-cfb"),
+                                     QStringLiteral("des-ofb")}) {
+                const auto algorithm = qcaCipherToBotanCipher(type);
+                try {
+                    if (Botan::BlockCipher::create(algorithm.name)
+                        && Botan::Cipher_Mode::create(algorithm.spec, Botan::Cipher_Dir::Encryption)
+                        && Botan::Cipher_Mode::create(algorithm.spec, Botan::Cipher_Dir::Decryption))
+                        list += type;
+                } catch (const Botan::Exception &) {
+                    // This mode is absent in the current Botan build.
+                }
+            }
+            return list;
+        }();
+        return supported;
     }
 
     Context *createContext(const QString &type) override
     {
+        if (!features().contains(type))
+            return nullptr;
         if (type == QLatin1String("random"))
             return new botanRandomContext(this);
-        else if (hashTypes().contains(type))
-            return new BotanHashContext(this, type);
-        else if (hmacTypes().contains(type))
+        if (type.startsWith(QLatin1String("hmac(")))
             return new BotanHMACContext(this, type);
-        else if (pbkdfTypes().contains(type))
+        if (type.startsWith(QLatin1String("pbkdf2(")))
             return new BotanPBKDFContext(this, type);
-        else if (hkdfTypes().contains(type))
+        if (type == QLatin1String("hkdf(sha256)"))
             return new BotanHKDFContext(this, type);
-        else if (cipherTypes().contains(type))
-            return new BotanCipherContext(this, type);
-        else
-            return nullptr;
+        if (*qcaHashToBotanHash(type))
+            return new BotanHashContext(this, type);
+        return new BotanCipherContext(this, type);
     }
-
-private:
 };
 
 class qca_botan : public QObject, public QCAPlugin

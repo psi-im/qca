@@ -170,6 +170,56 @@ void CipherUnitTest::aes128()
 }
 
 // This is from the Botan test suite
+void CipherUnitTest::botanCipherCopies()
+{
+    using namespace QCA;
+    const auto provider = QStringLiteral("qca-botan");
+    if (!QCA::findProvider(provider))
+        QSKIP("Botan provider not built");
+    const SymmetricKey key(SecureArray(16, 'k'));
+    const InitializationVector iv(SecureArray(16, 'i'));
+    for (auto mode : {Cipher::CBC, Cipher::CFB, Cipher::OFB}) {
+        const QByteArray input(mode == Cipher::CBC ? 96 : 99, 'p');
+        const QString type = QStringLiteral("aes128");
+        Cipher cipher(type, mode, Cipher::NoPadding, Encode, key, iv, provider);
+        if (!cipher.provider() || cipher.provider()->name() != provider)
+            continue;
+        const QByteArray encrypted = cipher.process(input).toByteArray();
+        QVERIFY(cipher.ok());
+        QCOMPARE(encrypted.size(), input.size());
+        for (auto direction : {Encode, Decode}) {
+            const auto &source = direction == Encode ? input : encrypted;
+            const auto &expected = direction == Encode ? encrypted : input;
+            cipher.setup(direction, key, iv);
+            const QByteArray first = cipher.update(source.left(39)).toByteArray();
+            QVERIFY(cipher.ok());
+            Cipher copy(cipher);
+            QByteArray one = first;
+            one += cipher.update(source.mid(39)).toByteArray();
+            one += cipher.final().toByteArray();
+            QVERIFY(cipher.ok());
+            QCOMPARE(one, expected);
+            QByteArray two = first;
+            two += copy.update(source.mid(39, 10)).toByteArray();
+            two += copy.update(source.mid(49)).toByteArray();
+            two += copy.final().toByteArray();
+            QVERIFY(copy.ok());
+            QCOMPARE(two, expected);
+        }
+        cipher.setup(Encode, SymmetricKey(SecureArray(15)), iv);
+        QVERIFY(cipher.final().isEmpty());
+        QVERIFY(!cipher.ok());
+        cipher.setup(Encode, key, iv);
+        QCOMPARE(cipher.process(input).toByteArray(), encrypted);
+        QVERIFY(cipher.ok());
+        if (mode == Cipher::CBC) {
+            QVERIFY(cipher.process(input.left(15)).isEmpty());
+            QVERIFY(!cipher.ok());
+            QVERIFY(cipher.final().isEmpty());
+        }
+    }
+}
+
 void CipherUnitTest::aes128_cbc_data()
 {
     QTest::addColumn<QString>("plainText");
@@ -3122,9 +3172,10 @@ void CipherUnitTest::blowfish_cfb()
 
             QCA::Cipher reverseCipher(
                 QStringLiteral("blowfish"), QCA::Cipher::CFB, QCA::Cipher::NoPadding, QCA::Decode, key, iv, provider);
-            QCOMPARE(QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray()), plainText);
+            update = QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray());
             QVERIFY(reverseCipher.ok());
-            QCOMPARE(QCA::arrayToHex(reverseCipher.final().toByteArray()), QLatin1String(""));
+            QCOMPARE(update, plainText.left(update.size()));
+            QCOMPARE(QString(update + QCA::arrayToHex(reverseCipher.final().toByteArray())), plainText);
             QVERIFY(reverseCipher.ok());
         }
     }
@@ -3168,9 +3219,10 @@ void CipherUnitTest::blowfish_ofb()
             QCA::Cipher reverseCipher(
                 QStringLiteral("blowfish"), QCA::Cipher::OFB, QCA::Cipher::NoPadding, QCA::Decode, key, iv, provider);
 
-            QCOMPARE(QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray()), plainText);
+            update = QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray());
             QVERIFY(reverseCipher.ok());
-            QCOMPARE(QCA::arrayToHex(reverseCipher.final().toByteArray()), QLatin1String(""));
+            QCOMPARE(update, plainText.left(update.size()));
+            QCOMPARE(QString(update + QCA::arrayToHex(reverseCipher.final().toByteArray())), plainText);
             QVERIFY(reverseCipher.ok());
         }
     }

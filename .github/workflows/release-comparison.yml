@@ -23,9 +23,9 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build qt6-base-dev libssl-dev libbotan-2-dev abigail-tools
+          sudo apt-get install -y cmake ninja-build qt6-base-dev libssl-dev abigail-tools
       - name: Compare the release and candidate in the same environment
-        run: bash unittest/cmake/release-comparison/compare.sh v3.4.1 "$RUNNER_TEMP/qca-comparison"
+        run: bash unittest/cmake/release-comparison/compare.sh v3.5.5 "$RUNNER_TEMP/qca-comparison"
       - name: Preserve comparison reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,12 +53,8 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           pkg-config --modversion botan-3
-          if pkg-config --exists botan-2; then
-            echo "Botan 2 must not be installed for this comparison"
-            exit 1
-          fi
           work="$RUNNER_TEMP/qca-comparison"
-          bash unittest/cmake/release-comparison/compare.sh v3.4.1 "$work"
+          bash unittest/cmake/release-comparison/compare.sh v3.5.5 "$work"
           for label in reference candidate; do
             plugin=$(find "$work/$label-sdk/lib" -name '*qca-botan.so' -print -quit)
             test -n "$plugin"

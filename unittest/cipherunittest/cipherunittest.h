@@ -41,6 +41,7 @@ private Q_SLOTS:
     void authenticatedRecords();
     void aes128_data();
     void aes128();
+    void botanCipherCopies();
     void aes128_cbc_data();
     void aes128_cbc();
     void aes128_cbc_pkcs7_data();

@@ -18,7 +18,7 @@ build_ubuntu_20_10:
     - apt update
     - apt install --yes eatmydata
     - eatmydata apt build-dep --yes --no-install-recommends qca2
-    - eatmydata apt install --yes --no-install-recommends ninja-build libbotan-2-dev libnss3-dev libgcrypt20-dev libpkcs11-helper1-dev gnupg
+    - eatmydata apt install --yes --no-install-recommends ninja-build libnss3-dev libgcrypt20-dev libpkcs11-helper1-dev gnupg
   script:
     - mkdir -p build && cd build
     - cmake -G Ninja .. -DBUILD_PLUGINS=all
