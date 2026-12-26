@@ -173,8 +173,8 @@ void CipherUnitTest::botanCipherCopies()
         QSKIP("Botan provider not built");
     const SymmetricKey key(SecureArray(16, 'k'));
     const InitializationVector iv(SecureArray(16, 'i'));
-    const QByteArray input(96, 'p');
     for (auto mode : {Cipher::CBC, Cipher::CFB, Cipher::OFB}) {
+        const QByteArray input(mode == Cipher::CBC ? 96 : 99, 'p');
         const QString type = QStringLiteral("aes128");
         Cipher cipher(type, mode, Cipher::NoPadding, Encode, key, iv, provider);
         if (!cipher.provider() || cipher.provider()->name() != provider)
@@ -195,8 +195,8 @@ void CipherUnitTest::botanCipherCopies()
             QVERIFY(cipher.ok());
             QCOMPARE(one, expected);
             QByteArray two = first;
-            two += copy.update(source.mid(39, 7)).toByteArray();
-            two += copy.update(source.mid(46)).toByteArray();
+            two += copy.update(source.mid(39, 10)).toByteArray();
+            two += copy.update(source.mid(49)).toByteArray();
             two += copy.final().toByteArray();
             QVERIFY(copy.ok());
             QCOMPARE(two, expected);
@@ -3167,9 +3167,10 @@ void CipherUnitTest::blowfish_cfb()
 
             QCA::Cipher reverseCipher(
                 QStringLiteral("blowfish"), QCA::Cipher::CFB, QCA::Cipher::NoPadding, QCA::Decode, key, iv, provider);
-            QCOMPARE(QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray()), plainText);
+            update = QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray());
             QVERIFY(reverseCipher.ok());
-            QCOMPARE(QCA::arrayToHex(reverseCipher.final().toByteArray()), QLatin1String(""));
+            QCOMPARE(update, plainText.left(update.size()));
+            QCOMPARE(QString(update + QCA::arrayToHex(reverseCipher.final().toByteArray())), plainText);
             QVERIFY(reverseCipher.ok());
         }
     }
@@ -3213,9 +3214,10 @@ void CipherUnitTest::blowfish_ofb()
             QCA::Cipher reverseCipher(
                 QStringLiteral("blowfish"), QCA::Cipher::OFB, QCA::Cipher::NoPadding, QCA::Decode, key, iv, provider);
 
-            QCOMPARE(QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray()), plainText);
+            update = QCA::arrayToHex(reverseCipher.update(QCA::hexToArray(cipherText)).toByteArray());
             QVERIFY(reverseCipher.ok());
-            QCOMPARE(QCA::arrayToHex(reverseCipher.final().toByteArray()), QLatin1String(""));
+            QCOMPARE(update, plainText.left(update.size()));
+            QCOMPARE(QString(update + QCA::arrayToHex(reverseCipher.final().toByteArray())), plainText);
             QVERIFY(reverseCipher.ok());
         }
     }

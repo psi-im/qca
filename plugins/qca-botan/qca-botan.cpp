@@ -347,10 +347,10 @@ public:
     {
         if (iterations)
             *iterations = 0;
-        if (!family || msec <= 0 || !length || length > unsigned(INT_MAX))
+        if (!family || !length || length > unsigned(INT_MAX))
             return {};
         try {
-            const auto tune = [length, msec](const auto &factory) {
+            const auto tune = [length, msec = qMax(1, msec)](const auto &factory) {
                 if constexpr (requires { factory.tune_params(length, uint64_t(msec)); })
                     return factory.tune_params(length, uint64_t(msec));
                 else
@@ -543,20 +543,26 @@ public:
                 return fail(out);
             return true;
         }
-        const int fromInput = bytes - pending.size();
-        if (fromInput < 0 || !out->resize(bytes))
+        const int prefix = qMin(bytes, pending.size());
+        const int fromInput = bytes - prefix;
+        if (!out->resize(bytes))
             return fail(out);
         auto *data = reinterpret_cast<uint8_t *>(out->data());
-        if (!pending.isEmpty())
-            std::memcpy(data, pending.constData(), pending.size());
+        if (prefix)
+            std::memcpy(data, pending.constData(), prefix);
         if (fromInput)
-            std::memcpy(data + pending.size(), in.constData(), fromInput);
-        pending.clear();
+            std::memcpy(data + prefix, in.constData(), fromInput);
+        QCA::SecureArray tail;
         if (total > bytes) {
-            if (!pending.resize(total - bytes))
+            if (!tail.resize(total - bytes))
                 return fail(out);
-            std::memcpy(pending.data(), in.constData() + fromInput, total - bytes);
+            const int retained = pending.size() - prefix;
+            if (retained)
+                std::memcpy(tail.data(), pending.constData() + prefix, retained);
+            if (in.size() > fromInput)
+                std::memcpy(tail.data() + retained, in.constData() + fromInput, in.size() - fromInput);
         }
+        pending = tail;
         auto *last = data + bytes - blockBytes;
         auto *next = reinterpret_cast<uint8_t *>(feedback.data());
         const bool ofb = algorithm.ofb;
