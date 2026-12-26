@@ -26,7 +26,12 @@
 
 #include "cipherunittest.h"
 
+#include <utility>
+#include <QElapsedTimer>
 #include <QTest>
+#ifdef Q_OS_LINUX
+#include <sys/resource.h>
+#endif
 #include <QtCrypto>
 #include <qcaprovider.h>
 
@@ -3222,6 +3227,66 @@ void CipherUnitTest::cast5()
         qWarning() << "NONE of the providers supports CAST5:" << providersToTest;
 }
 
+void CipherUnitTest::authenticatedRecords()
+{
+    using namespace QCA;
+    const SymmetricKey key(SecureArray(16, 'K'));
+    bool exercised = false;
+    for (const auto &provider : std::as_const(providersToTest)) {
+        for (auto mode : {Cipher::GCM, Cipher::CCM}) {
+            const char *name = mode == Cipher::GCM ? "aes128-gcm" : "aes128-ccm";
+            if (!isSupported(name, provider))
+                continue;
+            exercised = true;
+            for (int size : {4096, 1024 * 1024}) {
+                const InitializationVector iv(SecureArray(12, size == 4096 ? 'A' : 'B'));
+                const SecureArray input(size, 'p');
+                Cipher enc(QStringLiteral("aes128"), mode, Cipher::NoPadding, Encode, key, iv, AuthTag(16), provider);
+                const SecureArray record(enc.process(input));
+                QVERIFY(enc.ok());
+                QCOMPARE(record.size(), size);
+                auto tag = enc.tag();
+                QCOMPARE(tag.size(), 16);
+                Cipher dec(QStringLiteral("aes128"), mode, Cipher::NoPadding, Decode, key, iv, tag, provider);
+                const int chunk = mode == Cipher::GCM ? 16384 : size;
+                QElapsedTimer timer;
+                timer.start();
+                int provisional = 0;
+                for (int offset = 0; offset < size; offset += chunk) {
+                    const int length = qMin(chunk, size - offset);
+                    const auto part = dec.update(QByteArray::fromRawData(record.constData() + offset, length));
+                    QVERIFY(dec.ok());
+                    provisional += part.size();
+                }
+                const auto last = dec.final();
+                const auto elapsed = timer.nsecsElapsed();
+                QVERIFY(dec.ok());
+                QCOMPARE(provisional + last.size(), size);
+                qInfo("AEAD %s %s bytes=%d chunk=%d provisional=%d final=%d decrypt_ns=%lld",
+                      qPrintable(provider), name, size, chunk, provisional, int(last.size()), qlonglong(elapsed));
+                QVERIFY(SecureArray(dec.process(record)) == input);
+                QVERIFY(dec.ok());
+                tag[0] ^= 1;
+                dec.setup(Decode, key, iv, tag);
+                QVERIFY(dec.process(record).isEmpty());
+                QVERIFY(!dec.ok());
+                QVERIFY(dec.final().isEmpty());
+                QVERIFY(!dec.ok());
+                dec.setup(Decode, key, iv, enc.tag());
+                QVERIFY(SecureArray(dec.process(record)) == input);
+                QVERIFY(dec.ok());
+            }
+        }
+    }
+    if (!exercised)
+        QSKIP("No AEAD provider");
+#ifdef Q_OS_LINUX
+    struct rusage usage {};
+    if (getrusage(RUSAGE_SELF, &usage) == 0)
+        qInfo("AEAD process peak RSS (KiB): %ld", long(usage.ru_maxrss));
+#endif
+}
+
 void CipherUnitTest::invalidCipherSetup()
 {
     const QString provider = QStringLiteral("qca-ossl");
@@ -3240,8 +3305,14 @@ void CipherUnitTest::invalidCipherSetup()
     QVERIFY(!expected.isEmpty());
 
     cipher.setup(QCA::Encode, shortKey, goodIv);
+    QCA::Cipher invalidCopy(cipher);
     QVERIFY(cipher.update(input).isEmpty());
     QVERIFY(!cipher.ok());
+    QVERIFY(invalidCopy.final().isEmpty());
+    QVERIFY(!invalidCopy.ok());
+    invalidCopy.clear();
+    QVERIFY(invalidCopy.process(input).isEmpty());
+    QVERIFY(!invalidCopy.ok());
     cipher.setup(QCA::Encode, goodKey, shortIv);
     QVERIFY(cipher.final().isEmpty());
     QVERIFY(!cipher.ok());
@@ -3296,6 +3367,24 @@ void CipherUnitTest::unsupportedContext()
             return true;
         }
     };
+
+    class Uncloneable : public FailingContext
+    {
+    public:
+        QCA::Provider::Context *clone() const override { return nullptr; }
+    };
+    cipher.change(new Uncloneable);
+    cipher.clear();
+    QCA::Cipher detached(cipher);
+    QVERIFY(detached.update(QByteArray("x")).isEmpty());
+    QVERIFY(!detached.ok());
+    QVERIFY(!detached.provider());
+    QVERIFY(static_cast<const QCA::Algorithm &>(detached).type().isEmpty());
+    QCA::Cipher again(detached);
+    again.clear();
+    QVERIFY(!again.ok());
+    QVERIFY(!again.context());
+    QVERIFY(cipher.provider());
 
     cipher.change(new FailingContext);
     cipher.clear();

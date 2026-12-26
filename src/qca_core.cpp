@@ -1302,7 +1302,7 @@ public:
     Private(const Private &from)
         : QSharedData(from)
     {
-        c = from.c->clone();
+        c = from.c ? from.c->clone() : nullptr;
         // printf("** [%p] Algorithm Copied (to [%p])\n", from.c, c);
     }
 
@@ -1339,7 +1339,7 @@ Algorithm &Algorithm::operator=(const Algorithm &from)
 
 QString Algorithm::type() const
 {
-    if (d)
+    if (d && d->c)
         return d->c->type();
     else
         return QString();
@@ -1347,7 +1347,7 @@ QString Algorithm::type() const
 
 Provider *Algorithm::provider() const
 {
-    if (d)
+    if (d && d->c)
         return d->c->provider();
     else
         return nullptr;
@@ -1405,7 +1405,9 @@ SymmetricKey::SymmetricKey()
 
 SymmetricKey::SymmetricKey(int size)
 {
-    set(Random::randomArray(size));
+    SecureArray bytes;
+    if (Random::tryRandomArray(size, bytes))
+        set(bytes);
 }
 
 SymmetricKey::SymmetricKey(const SecureArray &a)
@@ -1514,7 +1516,9 @@ InitializationVector::InitializationVector()
 
 InitializationVector::InitializationVector(int size)
 {
-    set(Random::randomArray(size));
+    SecureArray bytes;
+    if (Random::tryRandomArray(size, bytes))
+        set(bytes);
 }
 
 InitializationVector::InitializationVector(const SecureArray &a)

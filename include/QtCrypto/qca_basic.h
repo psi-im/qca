@@ -673,6 +673,10 @@ private:
    keyLength() describes an empty range (minimum greater than maximum).
    An unconfigured or unsupported cipher has ok() == false. Failed update()
    or final() calls return no output and remain failed until setup() or clear().
+   The provider setup hook returns no status. After setup() or clear(),
+   ok() indicates that the public parameter checks passed and a context
+   was available. Native key or IV errors may first appear at update() or
+   final(). Check ok() after each operation, including finalization.
    Previously returned streaming output cannot be revoked.
 */
 
@@ -851,6 +855,11 @@ public:
        until final(). For large GCM streams, write provisional plaintext
        to a private staging destination and commit it only after successful
        final(); do not require the whole stream to be buffered in memory.
+       Use bounded records. The OpenSSL GCM implementation can emit
+       provisional plaintext incrementally. Windows native CNG GCM with
+       a 12-byte nonce and 12–16-byte tags retains ciphertext until final().
+       Android JCA GCM retains up to 16 MiB of input per operation and
+       rejects larger records. Do not assume constant provider memory use.
        CCM requires a single non-empty update containing the entire message
        (or process()); some providers do not support incremental CCM.
 

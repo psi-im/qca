@@ -345,6 +345,19 @@ bool run()
                    iv, AuthTag(16), provider);
     if (!check(invalid.update(plain).isEmpty() && !invalid.ok(), "invalid key rejected"))
         return false;
+    // Records beyond the JCA replay limit must fail before authentication
+    // without exposing buffered data. A fresh setup must still work.
+    const SecureArray chunk(1024 * 1024, 'x');
+    bad.clear();
+    for (int i = 0; i < 16; ++i) {
+        if (!check(bad.update(chunk).isEmpty() && bad.ok(), "GCM bounded input"))
+            return false;
+    }
+    if (!check(bad.update(plain).isEmpty() && !bad.ok() && bad.final().isEmpty(), "GCM record limit"))
+        return false;
+    bad.setup(Decode, key, iv, AuthTag(tag));
+    if (!check(SecureArray(bad.process(ciphertext)) == plain && bad.ok(), "GCM reset after record limit"))
+        return false;
     return aesStreaming();
 }
 }

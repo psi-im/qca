@@ -23,6 +23,12 @@
 #include "utils.h"
 
 #include <openssl/err.h>
+#ifdef OPENSSL_IS_BORINGSSL
+#include <cerrno>
+#include <sys/random.h>
+#else
+#include <openssl/rand.h>
+#endif
 #include <openssl/rsa.h>
 #include <openssl/x509v3.h>
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
@@ -30,6 +36,30 @@
 #endif
 
 namespace opensslQCAPlugin {
+
+bool fillRandomBytes(unsigned char *data, int size)
+{
+    if (!data || size <= 0)
+        return false;
+#ifdef OPENSSL_IS_BORINGSSL
+    // BoringSSL's RAND_bytes aborts on failure. Use the checked Linux
+    // kernel interface for both the RNG and certificate issuance.
+    int interruptions = 0;
+    while (size > 0) {
+        const auto received = getrandom(data, size_t(size), GRND_NONBLOCK);
+        if (received < 0 && errno == EINTR && ++interruptions <= 8)
+            continue;
+        if (received <= 0 || received > size)
+            return false;
+        interruptions = 0;
+        data += received;
+        size -= int(received);
+    }
+    return true;
+#else
+    return RAND_bytes(data, size) == 1;
+#endif
+}
 
 int passphrase_cb(char *buf, int size, int rwflag, void *u)
 {

@@ -36,7 +36,6 @@
 
 #include <QDebug>
 
-#include <openssl/rand.h>
 #include <openssl/rsa.h>
 
 #include <algorithm>
@@ -1993,7 +1992,7 @@ CertContext *MyCAContext::issue(const CSRContext                  &req,
     // A PKCS#10 request has no certificate serial number. Generate a
     // positive, nonzero, at most 20-octet serial using the issuing backend.
     unsigned char serial[20];
-    if (RAND_bytes(serial, sizeof(serial)) != 1) {
+    if (!fillRandomBytes(serial, sizeof(serial))) {
         qWarning("qca-ossl: cannot generate a certificate serial number");
         return nullptr;
     }
