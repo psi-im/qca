@@ -31,7 +31,7 @@ jobs:
           plugin=$(find build/lib -name '*qca-softstore.dylib' -print -quit)
           test -n "$plugin"
           for binary in "$plugin" build/bin/keystore; do
-            otool -L "$binary" | awk '/qca3-qt6/ {print $1}' > "$(basename "$binary").links"
+            otool -L "$binary" | awk 'NR > 1 && $1 ~ /\/qca3-qt6$/ {print $1}' > "$(basename "$binary").links"
           done
           test -s keystore.links
           diff -u keystore.links "$(basename "$plugin").links"
