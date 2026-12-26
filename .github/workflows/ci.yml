@@ -146,7 +146,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build qt6-base-dev libssl-dev libsasl2-dev libbotan-2-dev \
+            cmake ninja-build qt6-base-dev libssl-dev libsasl2-dev \
             libsasl2-modules libsasl2-modules-db sasl2-bin
       - name: Configure Ubuntu Cyrus SASL SCRAM fixture
         shell: bash
@@ -168,7 +168,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qca-sdk" \
             -DQCA_INSTALL_IN_QT_PREFIX=OFF -DUSE_RELATIVE_PATHS=ON \
-            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl;botan' \
+            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl' \
             -DBUILD_TESTS=ON
       - run: cmake --build build
       - name: Run Ubuntu 24.04 tests with SCRAM required
@@ -182,7 +182,6 @@ jobs:
         run: |
           build/bin/randomtest --benchmark default
           build/bin/randomtest --benchmark qca-ossl
-          build/bin/randomtest --benchmark qca-botan
       - name: Verify installed CMake consumer survives same-ABI upgrade
         run: |
           cmake --install build

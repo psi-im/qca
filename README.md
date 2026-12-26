@@ -208,7 +208,7 @@ ctest --test-dir build --output-on-failure
 cmake --install build
 ```
 
-See [INSTALL](INSTALL) for provider selection, installation paths, Qt 5 and Android options. The optional Botan provider prefers Botan 3; Botan 2 is deprecated and retained only as a transition fallback.
+See [INSTALL](INSTALL) for provider selection, installation paths, Qt 5 and Android options. The optional qca-botan provider requires Botan 3 and a C++20 compiler. The library and other providers keep their own language requirements.
 
 ## License and history
 

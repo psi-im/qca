@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Compare both builds on one runner. Keep the old consumer binary unchanged.
 set -euo pipefail
-reference=${1:-v3.4.1}
+reference=${1:-v3.5.5}
+plugins=ossl
+if pkg-config --exists botan-3; then
+    plugins='ossl;botan'
+fi
 work=$(realpath -m "${2:?Specify a working directory}")
 root=$(git rev-parse --show-toplevel)
 harness="$root/unittest/cmake/release-comparison"
@@ -16,7 +20,7 @@ build() {
         -DBUILD_SHARED_LIBS=ON -DQCA_SUFFIX=qt6 \
         -DQCA_INSTALL_IN_QT_PREFIX=OFF -DUSE_RELATIVE_PATHS=ON \
         -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$work/$label-sdk" \
-        '-DBUILD_PLUGINS=ossl;botan' -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF
+        "-DBUILD_PLUGINS=$plugins" -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF
     cmake --build "$work/$label-build" --parallel 2
     cmake --install "$work/$label-build"
     cmake -S "$harness" -B "$work/$label-consumer" -G Ninja \

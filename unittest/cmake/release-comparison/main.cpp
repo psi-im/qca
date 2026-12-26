@@ -99,6 +99,15 @@ void cryptoComparison(const char *name)
             });
         }
     }
+    if (QCA::isSupported("aes256-cbc", provider)) {
+        QCA::Cipher cipher(QStringLiteral("aes256"), QCA::Cipher::CBC, QCA::Cipher::NoPadding,
+                           QCA::Encode, key, salt, provider);
+        for (int size : {32, 4096, 65536}) {
+            const QCA::SecureArray input(size, 'x');
+            measure(name, "aes256-cbc", size, qBound(64, 4194304 / size, 2000),
+                    [&] { return cipher.process(input).size() == size && cipher.ok(); });
+        }
+    }
     if (QCA::isSupported("pbkdf2(sha256)", provider)) {
         QCA::PBKDF2 kdf(QStringLiteral("sha256"), provider);
         measure(name, "pbkdf2-sha256", 1000, 100,
@@ -123,6 +132,7 @@ int main(int argc, char **argv)
     std::puts("provider,operation,size,ns_per_request");
     loggerComparison();
     for (const char *provider : {"default", "qca-ossl", "qca-botan"})
-        cryptoComparison(provider);
+        if (std::strcmp(provider, "qca-botan") != 0 || QCA::findProvider(QStringLiteral("qca-botan")))
+            cryptoComparison(provider);
     return 0;
 }

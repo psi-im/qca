@@ -3,13 +3,19 @@ QCA Botan plugin
 Author: Brad Hards <bradh@frogmouth.net>
 
 This plugin provides features based on Botan. It implements:
-* TBA
+* Random bytes, hashes and HMAC
+* PBKDF2 and HKDF
+* CBC, full-block CFB and OFB with supported block ciphers
+
+Query the provider feature list for the installed Botan configuration.
+Streaming cipher copies retain the key, the feedback block and a bounded
+input tail. They do not retain the full message. Reconfigure after failure.
 
 
 Requirements:
-  Botan 1.4.1 or later
+  Botan 3 (botan-3.pc), C++20
 
 Installation procedure:
-  ./configure
-  make
-  su -c "make install"
+  cmake -S . -B build -DBUILD_PLUGINS=botan -DWITH_botan_PLUGIN=yes
+  cmake --build build
+  cmake --install build
