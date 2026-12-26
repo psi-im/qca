@@ -180,6 +180,7 @@ jobs:
         env:
           QCA_PLUGIN_PATH: ${{ github.workspace }}/build/lib/qca3-qt6
         run: |
+          build/bin/cipherunittest authenticatedRecords
           build/bin/randomtest --benchmark default
           build/bin/randomtest --benchmark qca-ossl
           build/bin/randomtest --benchmark qca-botan
@@ -313,6 +314,8 @@ jobs:
           # CTest hides the status logged by a successful handshake test.
           # Run this fixture directly to retain the Schannel status in CI.
           $env:QCA_PLUGIN_PATH = "$pwd/native-build/lib/qca3-qt6"
+          & "$pwd/native-build/bin/cipherunittest.exe" authenticatedRecords
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$pwd/native-build/bin/wincryptotlsunittest.exe" optionalClientCertificateRequest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install native-build

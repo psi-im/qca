@@ -41,7 +41,6 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 
-#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
@@ -55,7 +54,6 @@
 #include <openssl/opensslv.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs12.h>
-#include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #ifdef OPENSSL_VERSION_MAJOR
@@ -68,7 +66,6 @@
 
 #if defined(OPENSSL_IS_BORINGSSL)
 #include <openssl/hkdf.h>
-#include <sys/random.h>
 #elif !defined(LIBRESSL_VERSION_NUMBER)
 #include <openssl/kdf.h>
 #endif
@@ -2308,26 +2305,8 @@ public:
         if (size <= 0)
             return {};
         QCA::SecureArray buf(size);
-#ifdef OPENSSL_IS_BORINGSSL
-        // RAND_bytes aborts on entropy failure in BoringSSL. Use the Linux
-        // kernel CSPRNG directly so QCA's checked Random API can report failure.
-        auto  *position  = buf.data();
-        size_t remaining = size_t(size);
-        int interruptions = 0;
-        while (remaining != 0) {
-            const auto received = getrandom(position, remaining, GRND_NONBLOCK);
-            if (received < 0 && errno == EINTR && ++interruptions <= 8)
-                continue;
-            if (received <= 0 || size_t(received) > remaining)
-                return {};
-            interruptions = 0;
-            position += received;
-            remaining -= size_t(received);
-        }
-#else
-        if (RAND_bytes(reinterpret_cast<unsigned char *>(buf.data()), size) != 1)
+        if (buf.size() != size || !fillRandomBytes(reinterpret_cast<unsigned char *>(buf.data()), size))
             buf.clear();
-#endif
         return buf;
     }
 };

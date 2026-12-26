@@ -38,6 +38,7 @@ private Q_SLOTS:
     void cleanupTestCase();
     void unsupportedContext();
     void invalidCipherSetup();
+    void authenticatedRecords();
     void aes128_data();
     void aes128();
     void aes128_cbc_data();
