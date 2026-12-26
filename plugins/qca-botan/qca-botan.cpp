@@ -35,6 +35,7 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <memory>
 #include <utility>
@@ -349,7 +350,13 @@ public:
         if (!family || msec <= 0 || !length || length > unsigned(INT_MAX))
             return {};
         try {
-            const auto params = family->tune(length, std::chrono::milliseconds(msec));
+            const auto tune = [length, msec](const auto &factory) {
+                if constexpr (requires { factory.tune_params(length, uint64_t(msec)); })
+                    return factory.tune_params(length, uint64_t(msec));
+                else
+                    return factory.tune(length, std::chrono::milliseconds(msec));
+            };
+            const auto params = tune(*family);
             if (!params || !params->iterations() || params->iterations() > UINT_MAX)
                 return {};
             auto key = derive(*params, secret, salt, length);
@@ -470,7 +477,7 @@ public:
             if (auto block = Botan::BlockCipher::create(algorithm.name)) {
                 blockBytes = int(block->block_size());
                 const auto spec = block->key_spec();
-                lengths = QCA::KeyLength(spec.minimum_keylength(), spec.maximum_keylength(), spec.keylength_multiple());
+                lengths.emplace(spec.minimum_keylength(), spec.maximum_keylength(), spec.keylength_multiple());
             }
         } catch (const Botan::Exception &) {
             blockBytes = 0;
@@ -513,7 +520,7 @@ public:
     }
 
     int blockSize() const override { return blockBytes; }
-    QCA::KeyLength keyLength() const override { return lengths; }
+    QCA::KeyLength keyLength() const override { return lengths.value_or(QCA::KeyLength(1, 0, 1)); }
     QCA::AuthTag tag() const override { return {}; }
 
     bool update(const QCA::SecureArray &in, QCA::SecureArray *out) override
@@ -611,7 +618,7 @@ private:
 
     BotanCipherName algorithm;
     int blockBytes = 0;
-    QCA::KeyLength lengths {1, 0, 1};
+    std::optional<QCA::KeyLength> lengths;
     QCA::Direction direction = QCA::Encode;
     QCA::SymmetricKey savedKey;
     QCA::InitializationVector feedback;
