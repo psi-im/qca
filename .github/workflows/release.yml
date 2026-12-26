@@ -71,6 +71,7 @@ jobs:
             old_sha=$(git rev-list -n1 "refs/tags/$tag")
             if [[ "$old_sha" != "$GITHUB_SHA" ]]; then
               test "$old_sha" = "$expected"
+              check_windows_cross "$GITHUB_SHA"
               # Check all releases, including drafts; never move a published
               # or prepared release tag. An API error is fatal.
               gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -80,7 +81,6 @@ jobs:
                 exit 1
               fi
               old_ref=$(git rev-parse "refs/tags/$tag")
-              check_windows_cross "$GITHUB_SHA"
               git tag -f "$tag" "$GITHUB_SHA"
               git push --force-with-lease="refs/tags/$tag:$old_ref" origin "refs/tags/$tag"
               echo "Moved unpublished $tag from $old_sha to $GITHUB_SHA"
