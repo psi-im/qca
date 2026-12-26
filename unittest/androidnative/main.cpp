@@ -356,7 +356,7 @@ bool run()
     if (!check(bad.update(plain).isEmpty() && !bad.ok() && bad.final().isEmpty(), "GCM record limit"))
         return false;
     bad.setup(Decode, key, iv, AuthTag(tag));
-    if (!check(bad.process(ciphertext) == plain && bad.ok(), "GCM reset after record limit"))
+    if (!check(SecureArray(bad.process(ciphertext)) == plain && bad.ok(), "GCM reset after record limit"))
         return false;
     return aesStreaming();
 }

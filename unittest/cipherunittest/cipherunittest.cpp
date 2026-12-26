@@ -3264,7 +3264,7 @@ void CipherUnitTest::authenticatedRecords()
                 QCOMPARE(provisional + last.size(), size);
                 qInfo("AEAD %s %s bytes=%d chunk=%d provisional=%d final=%d decrypt_ns=%lld",
                       qPrintable(provider), name, size, chunk, provisional, int(last.size()), qlonglong(elapsed));
-                QVERIFY(dec.process(record) == input);
+                QVERIFY(SecureArray(dec.process(record)) == input);
                 QVERIFY(dec.ok());
                 tag[0] ^= 1;
                 dec.setup(Decode, key, iv, tag);
@@ -3273,7 +3273,7 @@ void CipherUnitTest::authenticatedRecords()
                 QVERIFY(dec.final().isEmpty());
                 QVERIFY(!dec.ok());
                 dec.setup(Decode, key, iv, enc.tag());
-                QVERIFY(dec.process(record) == input);
+                QVERIFY(SecureArray(dec.process(record)) == input);
                 QVERIFY(dec.ok());
             }
         }
