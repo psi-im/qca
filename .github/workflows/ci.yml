@@ -200,6 +200,26 @@ jobs:
           ctest --test-dir build --output-on-failure --no-tests=error -R '^(Hashing|MessageAuthenticationCode|KeyDerivationFunction|SymmetricCipher|SymmetricKey)$'
           build/bin/randomtest --benchmark qca-botan
 
+  windows-cross:
+    name: Windows x64 from Linux (MinGW, Qt6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Cache MinGW compiler output
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/qca-mingw64
+          key: qca-mingw64-fedora44-qt6-v1-${{ github.sha }}
+          restore-keys: |
+            qca-mingw64-fedora44-qt6-v1-
+      - run: bash .github/scripts/windows-cross.sh HEAD
+
   windows-native-crypto:
     name: Windows CNG without OpenSSL (shared=${{ matrix.shared }})
     runs-on: windows-latest
