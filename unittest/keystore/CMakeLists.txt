@@ -7,6 +7,7 @@ add_executable( keystore ${keystoreunittest_bin_SRCS} )
 target_link_qca_test_libraries(keystore)
 
 if(TARGET qca-softstore)
+  add_dependencies(keystore qca-softstore)
   target_compile_definitions(keystore PRIVATE QCA_TEST_SOFTSTORE)
 endif()
 

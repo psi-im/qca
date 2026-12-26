@@ -145,7 +145,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=$SANITIZERS" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=$SANITIZERS" \
             -DCMAKE_MODULE_LINKER_FLAGS="-fsanitize=$SANITIZERS" \
-            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl' \
+            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl;softstore' \
             -DBUILD_TESTS=ON
           if [[ "$SANITIZERS" == thread ]]; then
             grep -Fx "Qt6_DIR:PATH=$RUNNER_TEMP/qt-tsan/lib/cmake/Qt6" build-sanitizers/CMakeCache.txt
