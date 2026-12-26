@@ -178,12 +178,21 @@ public:
         return m_serverMaterial;
     }
 
+    bool dropFirst = false;
+    int largestPacket = 0;
+
 private:
-    static void transfer(QCA::TLS &source, QCA::TLS &destination)
+    void transfer(QCA::TLS &source, QCA::TLS &destination)
     {
         QByteArray datagram;
-        while (!(datagram = source.readOutgoing()).isEmpty())
+        while (!(datagram = source.readOutgoing()).isEmpty()) {
+            largestPacket = qMax(largestPacket, int(datagram.size()));
+            if (dropFirst) {
+                dropFirst = false;
+                continue;
+            }
             destination.writeIncoming(datagram);
+        }
     }
 
     void handshaken(QCA::TLS &tls, bool client)
@@ -237,6 +246,7 @@ private Q_SLOTS:
     void cleanupTestCase();
     void apiValidation();
     void cipherConstraints();
+    void protocolAndLoss();
     void incomingDatagramBurst();
     void repeatedCertificateAndHandshakeLifetime();
     void negotiateAndExport_data();
@@ -348,6 +358,44 @@ void DTLSSRTPUnitTest::repeatedCertificateAndHandshakeLifetime()
         QVERIFY2(pair.run(), qPrintable(pair.errorString()));
         QCOMPARE(pair.client().peerIdentityResult(), QCA::TLS::Valid);
         QCOMPARE(pair.server().peerIdentityResult(), QCA::TLS::Valid);
+    }
+}
+
+void DTLSSRTPUnitTest::protocolAndLoss()
+{
+    const QString provider = QStringLiteral("qca-ossl");
+    if (!QCA::isSupported("dtls", provider))
+        QSKIP("No OpenSSL DTLS provider");
+    const auto cert = QCA::Certificate::fromPEMFile(QStringLiteral("dtlssrtp-certs/default.crt"));
+    const auto key = QCA::PrivateKey::fromPEMFile(QStringLiteral("dtlssrtp-certs/default.key"));
+    QVERIFY(!cert.isNull() && !key.isNull());
+    for (auto version : {QCA::TLS::DTLS_v1_2, QCA::TLS::DTLS_v1_3}) {
+        DTLSSRTPPair pair(cert, key, provider);
+        if (version == QCA::TLS::DTLS_v1_3 && !pair.client().supportsFeature(QCA::TLSFeature::DTLS13)) {
+            QVERIFY(!qEnvironmentVariableIsSet("QCA_REQUIRE_DTLS13"));
+            QVERIFY(!pair.client().setProtocolRange(version, version));
+            continue;
+        }
+        QVERIFY(pair.client().setProtocolRange(version, version));
+        QVERIFY(pair.server().setProtocolRange(version, version));
+        pair.client().setPacketMTU(1200);
+        pair.server().setPacketMTU(1200);
+        const auto profiles = pair.client().supportedSRTPProfiles();
+        if (!profiles.isEmpty())
+            QVERIFY(pair.setProfiles(profiles, profiles));
+        pair.dropFirst = true;
+        QVERIFY2(pair.run(10000), qPrintable(pair.errorString()));
+        QVERIFY(!pair.dropFirst);
+        QVERIFY(pair.largestPacket > 0 && pair.largestPacket <= 1200);
+        QCOMPARE(pair.client().version(), version);
+        QCOMPARE(pair.server().version(), version);
+        if (!profiles.isEmpty()) {
+            QVERIFY(!pair.clientMaterial().isNull());
+            QVERIFY(pair.clientMaterial().localMasterKey() == pair.serverMaterial().remoteMasterKey());
+        }
+        pair.client().write(QByteArrayLiteral("after loss"));
+        QTRY_VERIFY(pair.server().packetsAvailable());
+        QCOMPARE(pair.server().read(), QByteArrayLiteral("after loss"));
     }
 }
 

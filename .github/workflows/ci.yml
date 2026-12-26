@@ -103,7 +103,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev ninja-build
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: sdk
         with:
           path: openssl-sdk
@@ -122,13 +122,20 @@ jobs:
           ./Configure --prefix="$OPENSSL_ROOT_DIR" --libdir=lib no-tests no-docs
           make -j4
           make install_sw
+      - uses: actions/cache/save@v4
+        if: steps.sdk.outputs.cache-hit != 'true'
+        with:
+          path: openssl-sdk
+          key: ${{ steps.sdk.outputs.cache-primary-key }}
       - name: Test local TLS and DTLS peers
         run: |
           export LD_LIBRARY_PATH="$OPENSSL_ROOT_DIR/lib"
           cmake -S . -B build -G Ninja -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS=ossl \
             -DBUILD_TESTS=ON -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"
+          grep -q '^HAVE_OPENSSL_ECH:INTERNAL=1' build/CMakeCache.txt
+          grep -q '^HAVE_OPENSSL_DTLS13:INTERNAL=1' build/CMakeCache.txt
           cmake --build build --parallel 4 --target qca-ossl tlsunittest dtlssrtpunittest
-          ctest --test-dir build --output-on-failure --no-tests=error -R '^(TransportLayerSecurity|DTLSSRTP)$'
+          QCA_REQUIRE_DTLS13=1 ctest --test-dir build --output-on-failure --no-tests=error -R '^(TransportLayerSecurity|DTLSSRTP)$'
 
   linux:
     runs-on: ubuntu-24.04

@@ -2760,6 +2760,11 @@ public:
         return false;
     }
 
+    /** Called only for providers advertising ClientECH. Preserve the
+        authenticated retry list on handshake failure until the next setup. */
+    virtual bool setEchConfigList(const QByteArray &) { return false; }
+    virtual QByteArray echRetryConfigs() const { return {}; }
+
 Q_SIGNALS:
     /**
        Emit this when a start() or update() operation has completed.

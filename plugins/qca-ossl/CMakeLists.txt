@@ -102,6 +102,42 @@ if(TARGET ${qca_ossl_ssl} AND TARGET ${qca_ossl_crypto})
       list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_${feature})
     endif()
   endforeach()
+  check_cxx_source_compiles("
+    #include <openssl/ssl.h>
+    #include <openssl/ech.h>
+    #include <openssl/x509v3.h>
+    int main() {
+      SSL *s = nullptr;
+      char *inner = nullptr, *outer = nullptr;
+      unsigned char *p = nullptr;
+      size_t n = 0;
+      SSL_set1_ech_config_list(s, p, n);
+      SSL_ech_get1_retry_config(s, &p, &n);
+      SSL_set_min_proto_version(s, TLS1_3_VERSION);
+      (void)SSL_R_ECH_REQUIRED;
+      X509_check_host(SSL_get0_peer_certificate(s), outer, 0, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr);
+      return SSL_ech_get1_status(s, &inner, &outer) == SSL_ECH_STATUS_FAILED_ECH;
+    }
+  " HAVE_OPENSSL_ECH)
+  if(HAVE_OPENSSL_ECH)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_ECH)
+  endif()
+
+  check_cxx_source_compiles("
+    #include <openssl/ssl.h>
+    #if defined(OPENSSL_NO_DTLS1_3) || defined(OPENSSL_NO_DTLS)
+    #error DTLS 1.3 disabled
+    #endif
+    int main() {
+      SSL_CTX *c = SSL_CTX_new(DTLS_method());
+      SSL_CTX_set_ciphersuites(c, nullptr);
+      return SSL_CTX_set_max_proto_version(c, DTLS1_3_VERSION);
+    }
+  " HAVE_OPENSSL_DTLS13)
+  if(HAVE_OPENSSL_DTLS13)
+    list(APPEND QCA_OSSL_COMPILE_DEFINITIONS HAVE_OPENSSL_DTLS13)
+  endif()
+
   check_cxx_symbol_exists(SSL_set_alpn_protos "openssl/ssl.h" HAVE_OPENSSL_ALPN_SET)
   check_cxx_symbol_exists(SSL_get0_alpn_selected "openssl/ssl.h" HAVE_OPENSSL_ALPN_GET)
   if(HAVE_OPENSSL_ALPN_SET AND HAVE_OPENSSL_ALPN_GET)

@@ -32,6 +32,10 @@
 #include <QVarLengthArray>
 
 #include <openssl/err.h>
+#ifdef HAVE_OPENSSL_ECH
+#include <openssl/ech.h>
+#include <openssl/x509v3.h>
+#endif
 #ifdef HAVE_OPENSSL_STAPLING
 #include <openssl/ocsp.h>
 #endif
@@ -127,6 +131,14 @@ Provider::Context *BaseOsslTLSContext::clone() const
 bool BaseOsslTLSContext::supportsFeature(TLSFeature feature) const
 {
     switch (feature) {
+#ifdef HAVE_OPENSSL_ECH
+    case TLSFeature::ClientECH:
+        return type() == QLatin1String("tls");
+#endif
+    case TLSFeature::DTLS13:
+        return type() == QLatin1String("dtls") && supportedVersions().contains(TLS::DTLS_v1_3);
+    case TLSFeature::DTLSConnectionId:
+        return false;
 #ifdef HAVE_OPENSSL_SERVER_ALPN
     case TLSFeature::ServerALPN:
         return type() == QLatin1String("tls");
@@ -172,8 +184,19 @@ bool BaseOsslTLSContext::supportsFeature(TLSFeature feature) const
 
 QList<TLS::Version> BaseOsslTLSContext::supportedVersions() const
 {
-    if (type() == QLatin1String("dtls"))
+    if (type() == QLatin1String("dtls")) {
+#ifdef HAVE_OPENSSL_DTLS13
+        // The linked library can be older than the build headers.
+        static const bool available = [] {
+            std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(DTLS_method()), SSL_CTX_free);
+            return ctx && SSL_CTX_set_min_proto_version(ctx.get(), DTLS1_3_VERSION) == 1
+                && SSL_CTX_set_max_proto_version(ctx.get(), DTLS1_3_VERSION) == 1;
+        }();
+        if (available)
+            return {TLS::DTLS_v1_2, TLS::DTLS_v1_3};
+#endif
         return {TLS::DTLS_v1_2};
+    }
     QList<TLS::Version> versions {TLS::TLS_v1_2};
 #if defined(TLS1_3_VERSION) && !defined(OPENSSL_NO_TLS1_3) && (defined(HAVE_OPENSSL_SET_CIPHERSUITES) || defined(OPENSSL_IS_BORINGSSL))
     versions.append(TLS::TLS_v1_3);
@@ -190,6 +213,10 @@ bool BaseOsslTLSContext::setProtocolRange(TLS::Version minimum, TLS::Version max
 #ifdef TLS1_3_VERSION
         if (version == TLS::TLS_v1_3)
             return TLS1_3_VERSION;
+#endif
+#ifdef HAVE_OPENSSL_DTLS13
+        if (version == TLS::DTLS_v1_3)
+            return DTLS1_3_VERSION;
 #endif
         return version == TLS::DTLS_v1_2 ? DTLS1_2_VERSION : TLS1_2_VERSION;
     };
@@ -418,6 +445,7 @@ void BaseOsslTLSContext::setup(bool serverMode, const QString &hostName, bool co
 {
     ocspResult = TLS::OcspStatus::NotChecked;
     peerStaple.clear();
+    echRetry.clear();
     serv           = serverMode;
     targetHostName = serverMode ? QString() : hostName;
     receivedHostName.clear();
@@ -729,20 +757,63 @@ void BaseOsslTLSContext::doResultsReady()
     });
 }
 
+bool BaseOsslTLSContext::setEchConfigList(const QByteArray &config)
+{
+    if (serv || !supportsFeature(TLSFeature::ClientECH))
+        return false;
+    echConfig = config;
+    return true;
+}
+
+bool BaseOsslTLSContext::checkEch(bool connected)
+{
+#ifdef HAVE_OPENSSL_ECH
+    // A failed handshake is eligible for retry only after the peer's
+    // Finished was verified and the library reported ech_required.
+    const auto error = ERR_peek_last_error();
+    if (!connected && (ERR_GET_LIB(error) != ERR_LIB_SSL || ERR_GET_REASON(error) != SSL_R_ECH_REQUIRED))
+        return false;
+    char *inner = nullptr, *outer = nullptr;
+    const int status = SSL_ech_get1_status(ssl, &inner, &outer);
+    auto *leaf = SSL_get0_peer_certificate(ssl);
+    const QByteArray host = QUrl::toAce(targetHostName);
+    const char *expected = connected ? host.constData() : outer;
+    const bool verified = leaf && expected && *expected && SSL_get_verify_result(ssl) == X509_V_OK
+        && X509_check_host(leaf, expected, 0, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS, nullptr) == 1;
+    OPENSSL_free(inner);
+    OPENSSL_free(outer);
+    if (!verified)
+        return false;
+    if (connected)
+        return status == SSL_ECH_STATUS_SUCCESS;
+    if (status == SSL_ECH_STATUS_FAILED_ECH) {
+        unsigned char *data = nullptr;
+        size_t size = 0;
+        if (SSL_ech_get1_retry_config(ssl, &data, &size) == 1 && data && size > 2 && size <= 65535)
+            echRetry = QByteArray(reinterpret_cast<const char *>(data), int(size));
+        OPENSSL_free(data);
+    }
+#else
+    Q_UNUSED(connected);
+#endif
+    return false;
+}
+
 int BaseOsslTLSContext::doConnect()
 {
     ERR_clear_error();
     int ret = SSL_connect(ssl);
-    if (ret < 0) {
+    if (ret <= 0) {
         int x = SSL_get_error(ssl, ret);
         if (x == SSL_ERROR_WANT_CONNECT || x == SSL_ERROR_WANT_READ || x == SSL_ERROR_WANT_WRITE)
             return TryAgain;
-        ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
-        return Bad;
-    } else if (ret == 0) {
+        if (!echConfig.isEmpty())
+            checkEch(false);
         ERR_print_errors_cb(&BaseOsslTLSContext::ssl_error_callback, this);
         return Bad;
     }
+    if (!echConfig.isEmpty() && !checkEch(true))
+        return Bad;
     // Never allow a resumed or callback-less handshake to bypass policy.
     if (ocspPolicy != TLS::OcspPolicy::Disabled && ocspResult == TLS::OcspStatus::NotChecked)
         return Bad;
@@ -859,6 +930,7 @@ void BaseOsslTLSContext::reset()
     cert = Certificate();
     key  = PrivateKey();
 
+    echConfig.clear();
     targetHostName.clear();
     alpnOffer.clear();
     serverAlpn.clear();
@@ -1067,6 +1139,9 @@ QStringList BaseOsslTLSContext::supportedCipherSuites(const TLS::Version &versio
             {TLS::TLS_v1_2, TLS1_2_VERSION},
             {TLS::DTLS_v1, DTLS1_VERSION},
             {TLS::DTLS_v1_2, DTLS1_2_VERSION},
+#ifdef HAVE_OPENSSL_DTLS13
+            {TLS::DTLS_v1_3, DTLS1_3_VERSION},
+#endif
 #if defined(TLS1_3_VERSION) && defined(HAVE_OPENSSL_SET_CIPHERSUITES)
             {TLS::TLS_v1_3, TLS1_3_VERSION},
 #endif
@@ -1162,6 +1237,10 @@ TLSContext::SessionInfo BaseOsslTLSContext::sessionInfo() const
     else if (ssl_version == DTLS1_2_VERSION)
         sessInfo.version = TLS::DTLS_v1_2;
 #endif
+#ifdef HAVE_OPENSSL_DTLS13
+    else if (ssl_version == DTLS1_3_VERSION)
+        sessInfo.version = TLS::DTLS_v1_3;
+#endif
     else if (ssl_version == TLS1_VERSION)
         sessInfo.version = TLS::TLS_v1;
     else if (ssl_version == SSL3_VERSION)
@@ -1245,7 +1324,7 @@ bool BaseOsslTLSContext::applyConstraints()
     QByteArray modern;
 #endif
 #if defined(HAVE_OPENSSL_SET_CIPHERSUITES) || defined(OPENSSL_IS_BORINGSSL)
-    const bool allowTls13 = !datagram;
+    const bool allowTls13 = !datagram || supportsFeature(TLSFeature::DTLS13);
 #else
     const bool allowTls13 = false;
 #endif
@@ -1319,7 +1398,7 @@ bool BaseOsslTLSContext::applyConstraints()
         SSL_CTX_set1_tls13_ciphers(context, modern.constData(), nullptr, modern.size()) != 1)
         return false;
 #elif defined(HAVE_OPENSSL_SET_CIPHERSUITES)
-    if (!datagram && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
+    if (allowTls13 && SSL_CTX_set_ciphersuites(context, modern.constData()) != 1)
         return false;
 #endif
     int lower = minimumVersion;
@@ -1327,10 +1406,15 @@ bool BaseOsslTLSContext::applyConstraints()
     if (modern.isEmpty())
         upper = datagram ? DTLS1_2_VERSION : TLS1_2_VERSION;
 #ifdef TLS1_3_VERSION
-    if (legacy.isEmpty())
+    if (legacy.isEmpty()) {
+#ifdef HAVE_OPENSSL_DTLS13
+        lower = datagram ? DTLS1_3_VERSION : TLS1_3_VERSION;
+#else
         lower = TLS1_3_VERSION;
 #endif
-    if ((!datagram && lower && upper && lower > upper)
+    }
+#endif
+    if ((lower && upper && (datagram ? lower < upper : lower > upper))
         || (lower && SSL_CTX_set_min_proto_version(context, lower) != 1)
         || (upper && SSL_CTX_set_max_proto_version(context, upper) != 1))
         return false;
@@ -1423,7 +1507,7 @@ bool BaseOsslTLSContext::init()
     }
 
 #if defined(HAVE_SSL_SESSION_DUP) && defined(HAVE_SSL_SESSION_IS_RESUMABLE)
-    if (!serv && supportsFeature(TLSFeature::SessionResumption)) {
+    if (!serv && echConfig.isEmpty() && supportsFeature(TLSFeature::SessionResumption)) {
         SSL_CTX_set_session_cache_mode(context, SSL_SESS_CACHE_CLIENT | SSL_SESS_CACHE_NO_INTERNAL_STORE);
         SSL_CTX_sess_set_new_cb(context, [](SSL *connection, SSL_SESSION *session) -> int {
             auto *self = static_cast<BaseOsslTLSContext *>(SSL_get_app_data(connection));
@@ -1491,6 +1575,18 @@ bool BaseOsslTLSContext::init()
         SSL_free(ssl);
         ssl = nullptr;
         return false;
+    }
+#endif
+
+#ifdef HAVE_OPENSSL_ECH
+    if (!echConfig.isEmpty()) {
+        const auto host = QUrl::toAce(targetHostName);
+        if (host.isEmpty() || host.contains(char(0)) || SSL_get_max_proto_version(ssl) == TLS1_2_VERSION
+            || SSL_set_min_proto_version(ssl, TLS1_3_VERSION) != 1
+            || SSL_set1_ech_config_list(ssl, reinterpret_cast<const unsigned char *>(echConfig.constData()),
+                                        size_t(echConfig.size())) != 1)
+            return false;
+        SSL_set_verify(ssl, SSL_VERIFY_PEER, nullptr);
     }
 #endif
 

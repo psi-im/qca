@@ -35,6 +35,9 @@
 #include <memory>
 #ifdef QCA_TEST_OPENSSL_PEER
 #include <openssl/ssl.h>
+#ifdef QCA_TEST_ECH
+#include <openssl/ech.h>
+#endif
 #ifdef QCA_TEST_STAPLING
 #include <openssl/ocsp.h>
 #endif
@@ -52,6 +55,9 @@ private Q_SLOTS:
     void features();
 #ifdef QCA_TEST_OPENSSL_PEER
     void serverAlpn();
+#ifdef QCA_TEST_ECH
+    void encryptedHello();
+#endif
 #ifdef QCA_TEST_STAPLING
     void stapling();
 #endif
@@ -114,11 +120,20 @@ void TLSUnitTest::features()
         QVERIFY(client.setGroups({}));
     }
     QVERIFY(client.exportKeyingMaterial("EXPORTER-test", {}, 32).isEmpty());
+    QVERIFY(!client.echAccepted());
+    QVERIFY(client.echRetryConfigs().isEmpty());
+    QVERIFY(!client.setEchConfigList("bad"));
+    if (!client.supportsFeature(Feature::ClientECH))
+        QVERIFY(!client.setEchConfigList({}));
     QVERIFY(client.session().isNull());
     QVERIFY(!client.sessionResumed());
     QVERIFY(client.negotiatedGroup().isEmpty());
     if (QCA::isSupported("dtls", provider)) {
         QCA::TLS datagram(QCA::TLS::Datagram, nullptr, provider);
+        QVERIFY(!datagram.supportsFeature(Feature::ClientECH));
+        QVERIFY(!datagram.setEchConfigList({}));
+        QVERIFY(!datagram.supportsFeature(Feature::DTLSConnectionId));
+        QCOMPARE(datagram.supportsFeature(Feature::DTLS13), datagram.supportedVersions().contains(QCA::TLS::DTLS_v1_3));
         QVERIFY(!datagram.supportsFeature(Feature::ClientALPN));
         QVERIFY(!datagram.supportsFeature(Feature::ServerALPN));
         QVERIFY(!datagram.setServerApplicationProtocols({"imap"}));
@@ -131,6 +146,103 @@ void TLSUnitTest::features()
 }
 
 #ifdef QCA_TEST_OPENSSL_PEER
+#ifdef QCA_TEST_ECH
+void TLSUnitTest::encryptedHello()
+{
+    using Store = std::unique_ptr<OSSL_ECHSTORE, decltype(&OSSL_ECHSTORE_free)>;
+    const QString provider = QStringLiteral("qca-ossl");
+    const QString host = QStringLiteral("default.sni.qca.test");
+    QCA::CertificateCollection trust;
+    trust.addCertificate(QCA::Certificate::fromPEMFile(QStringLiteral("tls-certs/root.crt"), nullptr, provider));
+    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(TLS_server_method()), SSL_CTX_free);
+    QVERIFY(ctx);
+    QVERIFY(SSL_CTX_use_certificate_file(ctx.get(), "tls-certs/default.crt", SSL_FILETYPE_PEM) == 1);
+    QVERIFY(SSL_CTX_use_PrivateKey_file(ctx.get(), "tls-certs/default.key", SSL_FILETYPE_PEM) == 1);
+    Store server(OSSL_ECHSTORE_new(nullptr, nullptr), OSSL_ECHSTORE_free);
+    QVERIFY(server);
+    const auto generate = [&](const char *name, bool install) -> QByteArray {
+        Store keys(OSSL_ECHSTORE_new(nullptr, nullptr), OSSL_ECHSTORE_free);
+        OSSL_HPKE_SUITE suite = OSSL_HPKE_SUITE_DEFAULT;
+        std::unique_ptr<BIO, decltype(&BIO_free)> pem(BIO_new(BIO_s_mem()), BIO_free);
+        if (!keys || !pem || !OSSL_ECHSTORE_new_config(keys.get(), OSSL_ECH_CURRENT_VERSION, 0, name, suite)
+            || !OSSL_ECHSTORE_write_pem(keys.get(), 0, pem.get()))
+            return {};
+        char *data = nullptr;
+        const auto len = BIO_get_mem_data(pem.get(), &data);
+        if (len <= 0)
+            return {};
+        const QByteArray blob(data, int(len));
+        if (install && !OSSL_ECHSTORE_read_pem(server.get(), pem.get(), OSSL_ECH_FOR_RETRY))
+            return {};
+        const QByteArray marker = QByteArrayLiteral("-----BEGIN ECHCONFIG-----");
+        const auto offset = blob.indexOf(marker);
+        if (offset < 0)
+            return {};
+        return QByteArray::fromBase64(blob.mid(offset + marker.size()).split('-').first());
+    };
+    const auto current = generate("cover.qca.test", true);
+    const auto stale = generate("default.sni.qca.test", false);
+    const auto wrongOuter = generate("unrelated.qca.test", false);
+    QVERIFY(!current.isEmpty() && !stale.isEmpty() && !wrongOuter.isEmpty());
+    QVERIFY(SSL_CTX_set1_echstore(ctx.get(), server.get()));
+    QByteArray retry;
+    enum Pass { Accept, Reject, Retry, BadOuter, NoTrust, BadInner };
+    for (int pass = Accept; pass <= BadInner; ++pass) {
+        QCA::TLS client(nullptr, provider);
+        QVERIFY(client.supportsFeature(QCA::TLSFeature::ClientECH));
+        const auto config = pass == Retry ? retry : pass == BadOuter ? wrongOuter
+            : pass == Reject || pass == NoTrust ? stale : current;
+        QVERIFY(client.setEchConfigList(config));
+        if (pass != NoTrust)
+            client.setTrustedCertificates(trust);
+        QSignalSpy errors(&client, &QCA::TLS::error);
+        std::unique_ptr<SSL, decltype(&SSL_free)> peer(SSL_new(ctx.get()), SSL_free);
+        QVERIFY(peer);
+        SSL_set_bio(peer.get(), BIO_new(BIO_s_mem()), BIO_new(BIO_s_mem()));
+        SSL_set_accept_state(peer.get());
+        const QString name = pass == Accept || pass == Retry ? host : QStringLiteral("private.qca.test");
+        client.startClient(name);
+        QVERIFY(!client.setEchConfigList({}));
+        QElapsedTimer timer;
+        timer.start();
+        bool sent = false;
+        while (!client.isHandshaken() && errors.isEmpty() && timer.elapsed() < 5000) {
+            QCoreApplication::processEvents();
+            const auto outgoing = client.readOutgoing();
+            if (!outgoing.isEmpty()) {
+                QVERIFY(!outgoing.contains(name.toLatin1()));
+                sent = true;
+                QCOMPARE(BIO_write(SSL_get_rbio(peer.get()), outgoing.constData(), int(outgoing.size())),
+                         int(outgoing.size()));
+                const int result = SSL_do_handshake(peer.get());
+                QVERIFY(result == 1 || SSL_get_error(peer.get(), result) == SSL_ERROR_WANT_READ);
+            }
+            char buffer[16384];
+            const int size = BIO_read(SSL_get_wbio(peer.get()), buffer, sizeof(buffer));
+            if (size > 0)
+                client.writeIncoming(QByteArray(buffer, size));
+            QTest::qWait(1);
+        }
+        QVERIFY(sent);
+        const bool accepted = pass == Accept || pass == Retry;
+        QCOMPARE(client.echAccepted(), accepted);
+        QCOMPARE(client.isHandshaken(), accepted);
+        QCOMPARE(errors.isEmpty(), accepted);
+        if (accepted)
+            QCOMPARE(client.peerIdentityResult(), QCA::TLS::Valid);
+        if (pass == Reject) {
+            retry = client.echRetryConfigs();
+            QVERIFY(!retry.isEmpty());
+        } else {
+            QVERIFY(client.echRetryConfigs().isEmpty());
+        }
+        client.reset();
+        QVERIFY(!client.echAccepted());
+        QVERIFY(client.echRetryConfigs().isEmpty());
+    }
+}
+#endif
+
 void TLSUnitTest::nativePeer_data()
 {
     QTest::addColumn<int>("version");
@@ -541,7 +653,9 @@ void TLSUnitTest::testCipherList()
         cipherList = tls->supportedCipherSuites(QCA::TLS::DTLS_v1_2);
         QVERIFY(cipherList.contains(QStringLiteral("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")));
         QVERIFY(!cipherList.contains(QStringLiteral("TLS_AES_128_GCM_SHA256")));
-        QVERIFY(tls->supportedCipherSuites(QCA::TLS::DTLS_v1_3).isEmpty());
+        QCA::TLS dtls(QCA::TLS::Datagram, nullptr, QStringLiteral("qca-ossl"));
+        QCOMPARE(!tls->supportedCipherSuites(QCA::TLS::DTLS_v1_3).isEmpty(),
+                 dtls.supportsFeature(QCA::TLSFeature::DTLS13));
 
         // openSUSE TW OpenSSL 1.1 does not have this
         // QVERIFY( cipherList.contains("TLS_DHE_DSS_WITH_AES_256_CBC_SHA") );
