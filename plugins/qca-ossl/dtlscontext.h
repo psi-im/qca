@@ -25,6 +25,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #include "basetlscontext.h"
 
 #include <QQueue>
+#include <QTimer>
 
 using namespace QCA;
 namespace opensslQCAPlugin {
@@ -40,6 +41,8 @@ public:
     QQueue<QByteArray> result_plain;
 
     int mtuSize = 1400;
+    QTimer *deadline = nullptr;
+    bool timeoutPending = false;
 
     OsslDTLSContext(Provider *p);
     ~OsslDTLSContext();

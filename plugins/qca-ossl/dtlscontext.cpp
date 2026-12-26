@@ -20,6 +20,11 @@ AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <sys/time.h>
+#endif
 #include "dtlscontext.h"
 
 #include <openssl/err.h>
@@ -100,7 +105,14 @@ static long ctrlDTLSBio(BIO *bio, int cmd, [[maybe_unused]] long num, [[maybe_un
 
 OsslDTLSContext::OsslDTLSContext(Provider *p)
     : BaseOsslTLSContext(p, QStringLiteral("dtls"))
+    , deadline(new QTimer(this))
 {
+    deadline->setSingleShot(true);
+    deadline->setTimerType(Qt::PreciseTimer);
+    connect(deadline, &QTimer::timeout, this, [this] {
+        timeoutPending = true;
+        emit dtlsTimeout();
+    });
 }
 
 OsslDTLSContext::~OsslDTLSContext()
@@ -110,6 +122,10 @@ OsslDTLSContext::~OsslDTLSContext()
 
 void OsslDTLSContext::reset()
 {
+    deadline->stop();
+    timeoutPending = false;
+    result_to_net.clear();
+    result_plain.clear();
     BaseOsslTLSContext::reset();
     sendQueue.clear();
     recvQueue.clear();
@@ -129,6 +145,15 @@ void OsslDTLSContext::start()
 
 void OsslDTLSContext::update(const QByteArray &from_net, const QByteArray &from_app)
 {
+    deadline->stop();
+    if (timeoutPending) {
+        timeoutPending = false;
+        if (ssl && DTLSv1_handle_timeout(ssl) < 0) {
+            result_result = Error;
+            doResultsReady();
+            return;
+        }
+    }
     if (mode == Active) {
         bool ok = true;
         if (!from_app.isEmpty())
@@ -144,6 +169,14 @@ void OsslDTLSContext::update(const QByteArray &from_net, const QByteArray &from_
     // printf("update (from_net=%d, to_net=%d, from_app=%d, to_app=%d)\n", from_net.size(), result_to_net.size(),
     // from_app.size(), result_plain.size());
 
+    // The library owns retransmission and ACK state, including after
+    // handshake completion. Drive it even when no datagram arrives.
+    struct timeval delay {};
+    if (ssl && result_result != Error && DTLSv1_get_timeout(ssl, &delay) == 1) {
+        const qint64 ms = qint64(delay.tv_sec) * 1000 + (delay.tv_usec + 999) / 1000;
+        deadline->start(int(qBound(qint64(1), ms, qint64(2147483647))));
+    }
+
     // A failed handshake resets the provider to Idle. The outstanding
     // update still needs a completion, otherwise TLS waits indefinitely.
     doResultsReady();
@@ -151,9 +184,7 @@ void OsslDTLSContext::update(const QByteArray &from_net, const QByteArray &from_
 
 void OsslDTLSContext::setMTU(int size)
 {
-    if (size < 0)
-        return;
-    mtuSize = size;
+    mtuSize = size < 0 ? 1400 : size;
 }
 
 BIO *OsslDTLSContext::makeWriteBIO()

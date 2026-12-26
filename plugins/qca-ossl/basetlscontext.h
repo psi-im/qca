@@ -54,9 +54,10 @@ public:
     QStringList groups;
 };
 
-class BaseOsslTLSContext : public TLSContext
+class BaseOsslTLSContext : public TLSContext, public QCA::ClientEchContext
 {
     Q_OBJECT
+    Q_INTERFACES(QCA::ClientEchContext)
 public:
     enum
     {
@@ -133,6 +134,10 @@ public:
         return peerStaple;
     }
 
+    bool setEchConfigList(const QByteArray &config) override;
+    QByteArray echRetryConfigs() const override { return echRetry; }
+    bool checkEch(bool connected);
+    QByteArray echConfig, echRetry;
     QByteArray      serverAlpn, staple, peerStaple;
     TLS::AlpnPolicy alpnPolicy = TLS::AlpnPolicy::Optional;
     TLS::OcspPolicy ocspPolicy = TLS::OcspPolicy::Disabled;

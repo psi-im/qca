@@ -277,7 +277,10 @@ enum class TLSFeature
     SRTP,
     ServerALPN,
     ClientOCSP,
-    ServerOCSP
+    ServerOCSP,
+    ClientECH,        ///< Required client Encrypted Client Hello (RFC 9849)
+    DTLS13,           ///< Native DTLS 1.3 (RFC 9147)
+    DTLSConnectionId  ///< Connection IDs (RFC 9146), independent of the protocol version
 };
 
 /**
@@ -669,6 +672,19 @@ foreach(const CertificateInfoOrdered &info, tls->issuerList())
         rejects missing ALPN and disjoint lists. An empty optional list clears
         selection. Settings apply to future server connections until reset(). */
     bool setServerApplicationProtocols(const QList<QByteArray> &protocols, AlpnPolicy policy = AlpnPolicy::Optional);
+
+    /**
+       Require Encrypted Client Hello with a binary RFC 9849 ECHConfigList.
+       Configure before startClient() and check the return value. An empty
+       list disables ECH. No automatic retry or fallback to plaintext SNI.
+       A failed setter leaves the previous configuration unchanged.
+       The caller supplies DNS results and chooses whether to reconnect.
+    */
+    bool setEchConfigList(const QByteArray &config);
+    /** True only after the server accepted ECH and authenticated the requested DNS name. */
+    bool echAccepted() const;
+    /** Authenticated retry configurations after rejection, cleared on restart or reset. */
+    QByteArray echRetryConfigs() const;
 
     enum class OcspPolicy
     {

@@ -298,6 +298,8 @@ public:
     QByteArray                    applicationProtocols;
     QByteArray                    serverProtocols, staple, peerStaple;
     AlpnPolicy                    alpnPolicy = AlpnPolicy::Optional;
+    QByteArray                    echConfig, echRetry;
+    bool                          acceptedEch = false;
     OcspPolicy                    ocspPolicy = OcspPolicy::Disabled;
     OcspStatus                    ocspResult = OcspStatus::NotChecked;
     bool                          tryCompress;
@@ -430,10 +432,13 @@ public:
         }
 
         if (resetMode >= ResetSessionAndData) {
+            echRetry.clear();
+            acceptedEch = false;
             peerStaple.clear();
             ocspResult = OcspStatus::NotChecked;
         }
         if (resetMode >= ResetAll) {
+            echConfig.clear();
             serverProtocols.clear();
             staple.clear();
             alpnPolicy       = AlpnPolicy::Optional;
@@ -468,12 +473,14 @@ public:
         server = serverMode;
 
         c->setup(serverMode, host, tryCompress);
+        auto *ech = echConfig.isEmpty() ? nullptr : qobject_cast<ClientEchContext *>(c);
         const auto offer = requestedSession;
         requestedSession = TLSSession();
         if ((!range.isEmpty() && !c->setProtocolRange(range.first(), range.last())) ||
             (!groups.isEmpty() && !c->setGroups(groups)) ||
             (serverMode && !serverProtocols.isEmpty() && !c->setServerAlpn(serverProtocols, alpnPolicy)) ||
             (serverMode && !staple.isEmpty() && !c->setOcspResponse(staple)) ||
+            (!serverMode && !echConfig.isEmpty() && (!ech || host.isEmpty() || !ech->setEchConfigList(echConfig))) ||
             (!serverMode && ocspPolicy != OcspPolicy::Disabled && !c->setOcspPolicy(ocspPolicy)) ||
             (!serverMode && !applicationProtocols.isEmpty() && !c->supportsFeature(TLSFeature::ClientALPN))) {
             errorCode = TLS::ErrorInit;
@@ -494,7 +501,7 @@ public:
         c->setSRTPProfiles(srtpProfiles);
         if (serverMode)
             c->setIssuerList(issuerList);
-        if (!serverMode && ocspPolicy == OcspPolicy::Disabled && !offer.isNull() && offer.provider() == c->provider() &&
+        if (!serverMode && echConfig.isEmpty() && ocspPolicy == OcspPolicy::Disabled && !offer.isNull() && offer.provider() == c->provider() &&
             c->supportsFeature(TLSFeature::SessionResumption))
             c->setSessionId(*static_cast<const TLSSessionContext *>(offer.context()));
         c->setMTU(packet_mtu);
@@ -528,7 +535,7 @@ public:
 
     void collectTicket()
     {
-        if (!server && c->supportsFeature(TLSFeature::SessionResumption)) {
+        if (!server && echConfig.isEmpty() && c->supportsFeature(TLSFeature::SessionResumption)) {
             if (auto *ticket = c->takeSession()) {
                 session.change(ticket);
                 actionQueue += Action(Action::Ticket);
@@ -720,6 +727,11 @@ public:
     void update_finished()
     {
         const TLSContext::Result r = c->result();
+        if (state == Handshaking && !server && !echConfig.isEmpty()) {
+            acceptedEch = r == TLSContext::Success;
+            if (r == TLSContext::Error)
+                echRetry = qobject_cast<ClientEchContext *>(c)->echRetryConfigs();
+        }
         if (state == Handshaking && !server && ocspPolicy != OcspPolicy::Disabled) {
             ocspResult = c->ocspStatus();
             peerStaple = c->peerOcspResponse();
@@ -1142,6 +1154,32 @@ bool TLS::setServerApplicationProtocols(const QList<QByteArray> &protocols, Alpn
     d->serverProtocols = wire;
     d->alpnPolicy      = policy;
     return true;
+}
+
+bool TLS::setEchConfigList(const QByteArray &config)
+{
+    if (d->state != Private::Inactive || d->mode != Stream || !supportsFeature(TLSFeature::ClientECH)
+        || !qobject_cast<ClientEchContext *>(d->c))
+        return false;
+    if (!config.isEmpty()) {
+        if (config.size() < 6 || config.size() > 65535)
+            return false;
+        const int length = (int(quint8(config[0])) << 8) | quint8(config[1]);
+        if (length != config.size() - 2)
+            return false;
+    }
+    d->echConfig = config;
+    return true;
+}
+
+bool TLS::echAccepted() const
+{
+    return isHandshaken() && d->acceptedEch;
+}
+
+QByteArray TLS::echRetryConfigs() const
+{
+    return d->echRetry;
 }
 
 TLS::OcspStatus TLS::ocspStatus() const

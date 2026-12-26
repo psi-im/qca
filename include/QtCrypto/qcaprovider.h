@@ -3360,7 +3360,21 @@ public:
     virtual MessageContext *createMessage() = 0;
 };
 
+/** Optional provider interface for TLSFeature::ClientECH. Implement it on
+    the TLSContext object without changing the base provider vtable.
+    A configured handshake must fail unless ECH and peer authentication
+    succeed. Preserve authenticated retries until the next setup(). */
+class ClientEchContext
+{
+public:
+    virtual ~ClientEchContext() = default;
+    virtual bool setEchConfigList(const QByteArray &config) = 0;
+    virtual QByteArray echRetryConfigs() const = 0;
+};
+
 } // namespace QCA
+
+Q_DECLARE_INTERFACE(QCA::ClientEchContext, "com.affinix.qca.ClientEchContext/1.0")
 #endif
 
 #endif
