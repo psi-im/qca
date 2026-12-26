@@ -85,6 +85,16 @@ void KeyStore::softstoreDiscovery()
         QVERIFY(!softstore->defaultConfig().isEmpty());
         QCOMPARE(QCA::supportedFeatures(), features);
         QCOMPARE(QCA::findProvider(name), softstore);
+        // Initialization of the logger after discovery must not invalidate
+        // the provider or change the advertised feature set.
+        auto *logger = QCA::logger();
+        QVERIFY(logger);
+        {
+            QCA::Initializer nested;
+            QCOMPARE(QCA::logger(), logger);
+            QCOMPARE(QCA::supportedFeatures(), features);
+        }
+        QCOMPARE(QCA::findProvider(name), softstore);
         QCA::unloadAllPlugins();
     }
 #endif

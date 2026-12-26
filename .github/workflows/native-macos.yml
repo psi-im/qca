@@ -1,10 +1,45 @@
 name: Native macOS runtime tests
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/native-macos.yml'
 permissions:
   contents: read
 jobs:
+  softstore:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: qt
+        uses: ./.github/actions/load-dependency-lock
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ steps.qt.outputs.qt_version }}
+          cache: true
+      - name: Check dynamic provider discovery and logger lifetime
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -DBUILD_WITH_QT6=ON -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_PLUGINS=softstore -DBUILD_TESTS=ON -DBUILD_TOOLS=OFF
+          cmake --build build --parallel 3 --target qca-softstore keystore loggerunittest
+          export DYLD_FRAMEWORK_PATH="$QT_ROOT_DIR/lib:${DYLD_FRAMEWORK_PATH:-}"
+          export DYLD_LIBRARY_PATH="$PWD/build/lib:${DYLD_LIBRARY_PATH:-}"
+          export QCA_PLUGIN_PATH="$PWD/build/lib/qca3-qt6"
+          plugin=$(find build/lib -name '*qca-softstore.dylib' -print -quit)
+          test -n "$plugin"
+          for binary in "$plugin" build/bin/keystore; do
+            otool -L "$binary" | awk '/qca3-qt6/ {print $1}' > "$(basename "$binary").links"
+          done
+          test -s keystore.links
+          diff -u keystore.links "$(basename "$plugin").links"
+          ctest --test-dir build --verbose --no-tests=error -R '^(KeyStore|Logger)$' | tee lifecycle.log
+          grep -F 'PASS   : KeyStore::softstoreDiscovery()' lifecycle.log
+
   runtime:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:

@@ -168,7 +168,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/qca-sdk" \
             -DQCA_INSTALL_IN_QT_PREFIX=OFF -DUSE_RELATIVE_PATHS=ON \
-            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl;botan' \
+            -DBUILD_WITH_QT6=ON -DBUILD_PLUGINS='ossl;cyrus-sasl;botan;softstore' \
             -DBUILD_TESTS=ON
       - run: cmake --build build
       - name: Run Ubuntu 24.04 tests with SCRAM required
